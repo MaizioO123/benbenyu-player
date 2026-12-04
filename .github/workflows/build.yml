@@ -3,6 +3,11 @@ name: Build APK
 on:
   push:
     branches: [ main, master ]
+    # 只改文档时不用跑一遍 APK 构建
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
   workflow_dispatch:
 
 jobs:
