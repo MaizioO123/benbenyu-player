@@ -4,7 +4,7 @@
 
 在线页面（截图 + 简介）：<https://maizioo123.github.io/benbenyu-player/>　·　下载：[Releases](https://github.com/MaizioO123/benbenyu-player/releases/latest)
 
-更新日志见 [CHANGELOG.md](CHANGELOG.md)。
+更新日志见 [CHANGELOG.md](CHANGELOG.md)；发版流程与本机环境坑见 [RELEASING.md](RELEASING.md)。
 
 当前版本 **v0.9.23**：已能编译出可安装的 APK（`./gradlew :app:assembleDebug`）；NAS 浏览与播放均已在真机/模拟器实测通过。
 
