@@ -1,0 +1,1137 @@
+package com.mxlike.player
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.util.LruCache
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.material3.HorizontalDivider
+import androidx.core.content.ContextCompat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Android 13 起用 READ_MEDIA_VIDEO；14 起还允许"仅选择部分视频"的授权。 */
+private fun mediaPermissions(): Array<String> = when {
+    Build.VERSION.SDK_INT >= 34 -> arrayOf(
+        Manifest.permission.READ_MEDIA_VIDEO,
+        Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+    )
+    Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_VIDEO)
+    else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+}
+
+private fun hasMediaPermission(context: Context): Boolean {
+    fun granted(permission: String) =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
+    return when {
+        Build.VERSION.SDK_INT >= 34 ->
+            granted(Manifest.permission.READ_MEDIA_VIDEO) ||
+                granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        Build.VERSION.SDK_INT >= 33 -> granted(Manifest.permission.READ_MEDIA_VIDEO)
+        else -> granted(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+}
+
+@Composable
+fun BrowserScreen(
+    engine: PlayerEngine,
+    settings: AppSettings,
+    onPickFile: () -> Unit,
+    onPlayLocal: (Uri, List<Uri>) -> Unit,
+    onPlaySmb: (String, String, String, List<String>) -> Unit,
+) {
+    val context = LocalContext.current
+    var tab by remember { mutableIntStateOf(0) }
+    var showSettings by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
+    var confirmClearRecent by remember { mutableStateOf(false) }
+    val recent = remember { RecentStore(context) }
+    val folderPrefs = remember { FolderPrefs(context) }
+    val saf = remember { SafBrowser(context) }
+
+    var gridMode by remember { mutableStateOf(true) }
+    var sortOrder by remember { mutableStateOf(SortOrder.DATE) }
+    var ascending by remember { mutableStateOf(false) }
+
+    // ---------- 本地媒体库 ----------
+    var hasPermission by remember { mutableStateOf(hasMediaPermission(context)) }
+    var localVideos by remember { mutableStateOf<List<Entry>>(emptyList()) }
+    var localLoaded by remember { mutableStateOf(false) }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { hasPermission = hasMediaPermission(context) }
+
+    LaunchedEffect(hasPermission) {
+        if (hasPermission) {
+            localVideos = withContext(Dispatchers.IO) { queryLocalVideos(context) }
+        }
+        localLoaded = true
+    }
+
+    // ---------- SAF 文件夹 ----------
+    var treeUri by remember { mutableStateOf(folderPrefs.treeUri) }
+    var folderDocId by remember {
+        mutableStateOf(
+            folderPrefs.treeUri?.let { raw ->
+                runCatching { saf.rootDocumentId(Uri.parse(raw)) }.getOrNull()
+            }
+        )
+    }
+    var folderTrail by remember { mutableStateOf<List<String>>(emptyList()) }
+    var folderEntries by remember { mutableStateOf<List<Entry>>(emptyList()) }
+    var folderLoading by remember { mutableStateOf(false) }
+    val treePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            val text = uri.toString()
+            folderPrefs.treeUri = text
+            treeUri = text
+            folderDocId = saf.rootDocumentId(uri)
+            folderTrail = emptyList()
+        }
+    }
+
+    LaunchedEffect(treeUri, folderDocId) {
+        val tree = treeUri?.let { Uri.parse(it) } ?: return@LaunchedEffect
+        val docId = folderDocId ?: return@LaunchedEffect
+        folderLoading = true
+        folderEntries = withContext(Dispatchers.IO) { saf.list(tree, docId) }
+        folderLoading = false
+    }
+
+    // ---------- NAS ----------
+    val browser = remember { SmbBrowser() }
+    val nasScope = rememberCoroutineScope()
+    var serverUrl by remember { mutableStateOf(engine.lastServer) }
+    var user by remember { mutableStateOf(engine.lastUser) }
+    var password by remember { mutableStateOf(engine.savedPassword) }
+    var connected by remember { mutableStateOf(false) }
+    var currentUrl by remember { mutableStateOf("") }
+    var nasRoot by remember { mutableStateOf("") }
+    var nasEntries by remember { mutableStateOf<List<Entry>>(emptyList()) }
+    var nasError by remember { mutableStateOf<String?>(null) }
+    var nasLoading by remember { mutableStateOf(false) }
+    val showHidden = settings.showHidden
+
+    LaunchedEffect(connected, currentUrl, showHidden.value) {
+        if (!connected || currentUrl.isBlank()) return@LaunchedEffect
+        nasLoading = true
+        nasError = null
+        val result = withContext(Dispatchers.IO) {
+            runCatching { browser.list(currentUrl, includeHidden = showHidden.value) }
+        }
+        result
+            .onSuccess {
+                nasEntries = it
+                // 浏览到哪一层就记哪一层（并落盘），重连时不会指向某个文件
+                engine.rememberServer(currentUrl)
+            }
+            .onFailure {
+                nasEntries = emptyList()
+                nasError = it.message ?: it.javaClass.simpleName
+            }
+        nasLoading = false
+    }
+
+    // ---------- 返回：只在"能往上走"的时候拦截；到根目录就交回系统（退出 App） ----------
+    val folderCanGoUp = tab == 1 && folderTrail.isNotEmpty()
+    val nasCanGoUp = tab == 2 && connected && nasRoot.isNotEmpty() &&
+        currentUrl.trimEnd('/').length > nasRoot.length &&
+        currentUrl.trimEnd('/').startsWith(nasRoot)
+    Diagnostics.log("Nav", "BackHandler 状态 tab=" + tab + " connected=" + connected + " current=" + currentUrl + " root=" + nasRoot + " nasCanGoUp=" + nasCanGoUp)
+    BackHandler(enabled = showHistory || folderCanGoUp || nasCanGoUp) {
+        when {
+            showHistory -> showHistory = false
+            folderCanGoUp -> {
+                folderDocId = folderTrail.last()
+                folderTrail = folderTrail.dropLast(1)
+            }
+            nasCanGoUp -> {
+                val parent = browser.parentOf(currentUrl)
+                Diagnostics.log(
+                    "Nav",
+                    "NAS 返回：current=" + currentUrl + " parent=" + parent + " root=" + nasRoot,
+                )
+                if (parent != null && parent.trimEnd('/').length >= nasRoot.length) {
+                    currentUrl = "$parent/"
+                }
+            }
+        }
+    }
+
+    // ---------- 播放 ----------
+    fun playEntry(entry: Entry, all: List<Entry> = emptyList(), smbUser: String = "") {
+        if (entry.isDir) return
+        if (settings.recordHistory.value) recent.record(entry, smbUser)
+        val subs = subtitleCandidates(entry, all)
+        // 像 MX 一样：整个目录作为播放队列，播完自动下一个
+        val queue = Playlist.folderQueue(entry, all)
+        if (queue.size >= 2) {
+            engine.setPlaylist(
+                Playlist.toItems(queue, smbUser) { item ->
+                    subtitleCandidates(item, all).map { it.path }
+                },
+                queue.indexOf(entry),
+            )
+        } else {
+            engine.clearPlaylist()
+        }
+        when (entry.kind) {
+            EntryKind.SMB -> {
+                // 记住"当前目录"而不是具体文件，重连才不会指向文件
+                engine.lastServer = currentUrl.trimEnd('/')
+                onPlaySmb(
+                entry.path, smbUser, password,
+                subs.filter { it.kind == EntryKind.SMB }.map { it.path },
+                )
+            }
+            else -> onPlayLocal(
+                Uri.parse(entry.path),
+                subs.filter { it.kind != EntryKind.SMB }.map { Uri.parse(it.path) },
+            )
+        }
+    }
+
+    fun replayRecent(item: RecentItem) {
+        engine.clearPlaylist()
+        when (item.kind) {
+            EntryKind.SMB -> {
+                val saved = engine.savedPassword
+                if (saved.isNotEmpty()) {
+                    onPlaySmb(item.path, item.smbUser, saved, emptyList())
+                } else {
+                    tab = 2
+                    nasError = "该片在 NAS 上，且没有保存密码；请先在 NAS 页连接一次"
+                }
+            }
+            else -> onPlayLocal(Uri.parse(item.path), emptyList())
+        }
+    }
+
+    if (showHistory) {
+        HistoryScreen(
+            items = recent.items,
+            onPlay = { item ->
+                showHistory = false
+                replayRecent(item)
+            },
+            onDelete = { recent.remove(it.path) },
+            onClear = { recent.clear() },
+            onBack = { showHistory = false },
+        )
+        return
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text = "笨笨鱼player", fontSize = 22.sp, modifier = Modifier.weight(1f))
+            IconButton(onClick = { showHistory = true }) {
+                Icon(Icons.Filled.History, contentDescription = "播放历史")
+            }
+            TextButton(onClick = onPickFile) { Text("打开文件") }
+            IconButton(onClick = { showSettings = true }) {
+                Icon(Icons.Filled.Settings, contentDescription = "设置")
+            }
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        TabRow(selectedTabIndex = tab) {
+            Tab(selected = tab == 0, onClick = { tab = 0 }) {
+                Text("本地视频", modifier = Modifier.padding(12.dp))
+            }
+            Tab(selected = tab == 1, onClick = { tab = 1 }) {
+                Text("文件夹", modifier = Modifier.padding(12.dp))
+            }
+            Tab(selected = tab == 2, onClick = { tab = 2 }) {
+                Text("NAS", modifier = Modifier.padding(12.dp))
+            }
+        }
+
+        when (tab) {
+            0 -> {
+                if (!hasPermission) {
+                    LocalNotice(
+                        title = "需要读取视频的权限",
+                        detail = "授予后才能列出本机视频；也可以直接用「打开文件」选择单个文件，或切到「文件夹」用 SAF 浏览。",
+                        actionText = "授予权限",
+                        onAction = { permissionLauncher.launch(mediaPermissions()) },
+                        secondaryText = "打开文件",
+                        onSecondary = onPickFile,
+                    )
+                } else {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        RecentStrip(
+                            items = recent.items,
+                            onPlay = ::replayRecent,
+                            onDelete = { recent.remove(it.path) },
+                            onClear = { confirmClearRecent = true },
+                            onShowAll = { showHistory = true },
+                        )
+                        LibraryToolbar(
+                            count = localVideos.size,
+                            gridMode = gridMode,
+                            onToggleMode = { gridMode = !gridMode },
+                            sortOrder = sortOrder,
+                            ascending = ascending,
+                            onSortChange = { sortOrder = it },
+                            onToggleAscending = { ascending = !ascending },
+                        )
+                        Box(modifier = Modifier.weight(1f)) {
+                        when {
+                            !localLoaded -> ProgressBox()
+                            localVideos.isEmpty() -> LocalNotice(
+                                title = "没有找到本地视频",
+                                detail = "媒体库里没有视频，或只授权了部分。",
+                                actionText = "打开文件",
+                                onAction = onPickFile,
+                                secondaryText = "重新扫描",
+                                onSecondary = {
+                                    hasPermission = hasMediaPermission(context)
+                                    localLoaded = false
+                                },
+                            )
+                            else -> {
+                                val shown = sortEntries(localVideos, sortOrder, ascending)
+                                EntryCollection(
+                                    entries = shown,
+                                    gridMode = gridMode,
+                                    onClick = { playEntry(it, shown) },
+                                )
+                            }
+                        }
+                        }
+                    }
+                }
+            }
+
+            1 -> {
+                if (treeUri == null) {
+                    LocalNotice(
+                        title = "还没选择文件夹",
+                        detail = "选一个文件夹后，可以像文件管理器一样逐级浏览，不需要媒体库权限。",
+                        actionText = "选择文件夹",
+                        onAction = { treePicker.launch(null) },
+                        secondaryText = "打开单个文件",
+                        onSecondary = onPickFile,
+                    )
+                } else {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    folderTrail.lastOrNull()?.let { parent ->
+                                        folderDocId = parent
+                                        folderTrail = folderTrail.dropLast(1)
+                                    }
+                                },
+                                enabled = folderTrail.isNotEmpty(),
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "上级目录")
+                            }
+                            Text(
+                                text = folderTrail.size.let { "第 ${it + 1} 层" },
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(onClick = { gridMode = !gridMode }) {
+                                Icon(
+                                    if (gridMode) Icons.AutoMirrored.Filled.List else Icons.Filled.GridView,
+                                    contentDescription = if (gridMode) "切换列表" else "切换网格",
+                                )
+                            }
+                            TextButton(onClick = { treePicker.launch(null) }) { Text("换文件夹") }
+                        }
+                        if (folderLoading) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        Box(modifier = Modifier.weight(1f)) {
+                        EntryCollection(
+                            entries = folderEntries,
+                            gridMode = gridMode,
+                            showThumb = true,
+                            onClick = { entry ->
+                                if (entry.isDir) {
+                                    val nextId = saf.documentIdOf(Uri.parse(entry.path))
+                                    if (nextId != null) {
+                                        folderDocId?.let { folderTrail = folderTrail + it }
+                                        folderDocId = nextId
+                                    }
+                                } else {
+                                    playEntry(entry, folderEntries)
+                                }
+                            },
+                        )
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                if (!connected) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                    ) {
+                        Text("填写 NAS 地址，例如 smb://192.168.1.10/video", fontSize = 12.sp)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = serverUrl,
+                            onValueChange = { serverUrl = it },
+                            label = { Text("地址") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = user,
+                            onValueChange = { user = it },
+                            label = { Text("用户名（可留空）") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text("密码") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (engine.savedPassword.isNotEmpty()) {
+                            Text(
+                                text = "已从本机加密存储恢复密码",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("记住密码", fontSize = 14.sp)
+                                Text(
+                                    "Android Keystore 加密保存在本机；换设备、清数据后需重输",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = engine.rememberPassword,
+                                onCheckedChange = {
+                                    engine.setRememberPassword(it)
+                                    if (!it) password = ""
+                                },
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = {
+                                if (serverUrl.isBlank()) {
+                                    nasError = "地址不能为空"
+                                } else {
+                                    nasScope.launch {
+                                        nasLoading = true
+                                        // SMB 连接是网络操作，必须在 IO 线程
+                                        val connectError = withContext(Dispatchers.IO) {
+                                            runCatching { browser.connect(user, password) }
+                                                .getOrElse {
+                                                    "SMB 组件初始化失败（${it.javaClass.simpleName}）：${it.message ?: "未知原因"}"
+                                                }
+                                        }
+                                        nasLoading = false
+                                        if (connectError != null) {
+                                            connected = false
+                                            nasRoot = ""
+                                            nasError = connectError
+                                        } else {
+                                            connected = true
+                                            nasError = null
+                                            currentUrl =
+                                                if (serverUrl.endsWith("/")) serverUrl else "$serverUrl/"
+                                            nasRoot = currentUrl.trimEnd('/')
+                                            Diagnostics.log("Nav", "NAS 连接成功，根 = " + nasRoot)
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("连接")
+                        }
+                        nasError?.let {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text("错误：$it", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                        }
+                    }
+                } else {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    val parent = browser.parentOf(currentUrl)
+                                    if (parent != null && parent.trimEnd('/').length >= nasRoot.length) {
+                                        currentUrl = "$parent/"
+                                    }
+                                },
+                                enabled = nasCanGoUp,
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "上级目录")
+                            }
+                            Text(
+                                text = currentUrl,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(onClick = { gridMode = !gridMode }) {
+                                Icon(
+                                    if (gridMode) Icons.AutoMirrored.Filled.List else Icons.Filled.GridView,
+                                    contentDescription = if (gridMode) "切换列表" else "切换网格",
+                                )
+                            }
+                            TextButton(onClick = {
+                                settings.showHidden.set(!showHidden.value)
+                            }) {
+                                Text(if (showHidden.value) "✓ 显示隐藏项" else "显示隐藏项", fontSize = 12.sp)
+                            }
+                            TextButton(onClick = {
+                                browser.disconnect()
+                                connected = false
+                                nasEntries = emptyList()
+                            }) {
+                                Text("断开")
+                            }
+                        }
+
+                        if (nasLoading) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        nasError?.let {
+                            Text(
+                                text = "错误：$it",
+                                color = MaterialTheme.colorScheme.error,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            )
+                        }
+
+                        Box(modifier = Modifier.weight(1f)) {
+                        EntryCollection(
+                            entries = nasEntries,
+                            gridMode = gridMode,
+                            showThumb = false,
+                            onClick = { entry ->
+                                if (entry.isDir) {
+                                    currentUrl =
+                                        if (entry.path.endsWith("/")) entry.path else "${entry.path}/"
+                                } else {
+                                    playEntry(entry, nasEntries, user)
+                                }
+                            },
+                        )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (confirmClearRecent) {
+        AlertDialog(
+            onDismissRequest = { confirmClearRecent = false },
+            title = { Text("清空播放历史？") },
+            text = { Text("只清除记录，不会删除任何文件。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    recent.clear()
+                    confirmClearRecent = false
+                }) { Text("清空") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearRecent = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showSettings) {
+        SettingsScreen(settings = settings, recent = recent, onBack = { showSettings = false })
+    }
+}
+
+// ---------- 组件 ----------
+
+@Composable
+private fun ProgressBox() {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator()
+    }
+}
+
+@Composable
+private fun RecentStrip(
+    items: List<RecentItem>,
+    onPlay: (RecentItem) -> Unit,
+    onDelete: (RecentItem) -> Unit,
+    onClear: () -> Unit,
+    onShowAll: () -> Unit,
+) {
+    if (items.isEmpty()) return
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("最近播放", fontSize = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium)
+            Spacer(modifier = Modifier.weight(1f))
+            TextButton(onClick = onShowAll) { Text("全部", fontSize = 11.sp) }
+            TextButton(onClick = onClear) { Text("清空", fontSize = 11.sp) }
+        }
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(items.take(12)) { item ->
+                Box(modifier = Modifier.width(152.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onPlay(item) }
+                            .padding(8.dp),
+                    ) {
+                        Text(
+                            text = item.name,
+                            fontSize = 12.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(end = 18.dp),
+                        )
+                        Text(
+                            text = when (item.kind) {
+                                EntryKind.SMB -> "NAS"
+                                EntryKind.SAF_FILE -> "文件夹"
+                                EntryKind.LOCAL_MEDIA -> "本地"
+                            },
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(
+                        onClick = { onDelete(item) },
+                        modifier = Modifier.align(Alignment.TopEnd).size(26.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = "删除这条记录",
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+    }
+}
+
+@Composable
+private fun LibraryToolbar(
+    count: Int,
+    gridMode: Boolean,
+    onToggleMode: () -> Unit,
+    sortOrder: SortOrder,
+    ascending: Boolean,
+    onSortChange: (SortOrder) -> Unit,
+    onToggleAscending: () -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("$count 个视频", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(modifier = Modifier.weight(1f))
+        Box {
+            TextButton(onClick = { menuOpen = true }) {
+                Text("${sortOrder.label}${if (ascending) "↑" else "↓"}", fontSize = 12.sp)
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                SortOrder.entries.forEach { order ->
+                    DropdownMenuItem(
+                        text = { Text(order.label, fontSize = 13.sp) },
+                        onClick = {
+                            onSortChange(order)
+                            menuOpen = false
+                        },
+                    )
+                }
+            }
+        }
+        IconButton(onClick = onToggleAscending) {
+            Text(if (ascending) "↑" else "↓", fontSize = 15.sp)
+        }
+        IconButton(onClick = onToggleMode) {
+            Icon(
+                if (gridMode) Icons.AutoMirrored.Filled.List else Icons.Filled.GridView,
+                contentDescription = if (gridMode) "切换列表" else "切换网格",
+            )
+        }
+    }
+}
+
+@Composable
+private fun EntryCollection(
+    entries: List<Entry>,
+    gridMode: Boolean,
+    showThumb: Boolean = true,
+    onClick: (Entry) -> Unit,
+) {
+    if (entries.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("这里是空的", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        return
+    }
+    if (gridMode) {
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(176.dp),
+            contentPadding = PaddingValues(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            items(entries) { entry ->
+                EntryCard(entry = entry, showThumb = showThumb, onClick = { onClick(entry) })
+            }
+        }
+    } else {
+        LazyColumn(
+            contentPadding = PaddingValues(vertical = 4.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            items(entries) { entry ->
+                EntryRow(entry = entry, showThumb = showThumb, onClick = { onClick(entry) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun EntryCard(entry: Entry, showThumb: Boolean, onClick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFF14181D))
+            .clickable(onClick = onClick)
+            .padding(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color(0xFF0B0E12)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (showThumb && !entry.isDir) {
+                VideoThumb(path = entry.path, modifier = Modifier.fillMaxSize())
+            } else {
+                Icon(
+                    imageVector = if (entry.isDir) Icons.Filled.Folder else Icons.Filled.Movie,
+                    contentDescription = null,
+                    modifier = Modifier.size(32.dp),
+                    tint = Color(0xFF6B7684),
+                )
+            }
+            if (entry.duration > 0) {
+                Text(
+                    text = formatDuration(entry.duration),
+                    fontSize = 10.sp,
+                    color = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp)
+                        .background(Color(0xAA000000), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = entry.name,
+            fontSize = 12.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        val meta = entryMeta(entry)
+        if (meta.isNotEmpty()) {
+            Text(meta, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun EntryRow(entry: Entry, showThumb: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 72.dp, height = 40.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(Color(0xFF0B0E12)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (showThumb && !entry.isDir) {
+                VideoThumb(path = entry.path, modifier = Modifier.fillMaxSize())
+            } else {
+                Icon(
+                    imageVector = if (entry.isDir) Icons.Filled.Folder else Icons.Filled.Movie,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    tint = Color(0xFF6B7684),
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = entry.name,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val meta = entryMeta(entry)
+            if (meta.isNotEmpty()) {
+                Text(meta, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+private val SUBTITLE_EXTS = setOf("srt", "ass", "ssa", "vtt", "sub", "smi")
+
+/** 同目录下与视频同名的字幕文件（不含扩展名比较，忽略大小写）。 */
+private fun subtitleCandidates(entry: Entry, all: List<Entry>): List<Entry> {
+    val base = entry.name.substringBeforeLast('.', entry.name).lowercase()
+    if (base.isEmpty()) return emptyList()
+    return all.filter { candidate ->
+        !candidate.isDir &&
+            candidate.path != entry.path &&
+            candidate.kind == entry.kind &&
+            candidate.name.substringAfterLast('.', "").lowercase() in SUBTITLE_EXTS &&
+            candidate.name.substringBeforeLast('.', "").lowercase() == base
+    }.take(3)
+}
+
+private fun entryMeta(entry: Entry): String {
+    val parts = mutableListOf<String>()
+    if (entry.isDir) parts.add("文件夹")
+    val size = formatSize(entry.size)
+    if (size.isNotEmpty()) parts.add(size)
+    val duration = formatDuration(entry.duration)
+    if (duration.isNotEmpty()) parts.add(duration)
+    return parts.joinToString(" · ")
+}
+
+/** 视频缩略图：API 29+ 用 ContentResolver.loadThumbnail，失败就退回图标。 */
+@Composable
+private fun VideoThumb(path: String, modifier: Modifier) {
+    val context = LocalContext.current
+    var bitmap by remember(path) { mutableStateOf(ThumbCache.get(path)) }
+    LaunchedEffect(path) {
+        if (bitmap == null) {
+            bitmap = withContext(Dispatchers.IO) { ThumbCache.load(context, path) }
+        }
+    }
+    val image = bitmap
+    if (image != null) {
+        Image(
+            bitmap = image,
+            contentDescription = null,
+            modifier = modifier,
+            contentScale = ContentScale.Crop,
+        )
+    } else {
+        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = Icons.Filled.Movie,
+                contentDescription = null,
+                modifier = Modifier.size(24.dp),
+                tint = Color(0xFF6B7684),
+            )
+        }
+    }
+}
+
+private object ThumbCache {
+    private val cache = LruCache<String, ImageBitmap>(96)
+
+    fun get(path: String): ImageBitmap? = cache.get(path)
+
+    fun load(context: Context, path: String): ImageBitmap? {
+        cache.get(path)?.let { return it }
+        if (Build.VERSION.SDK_INT < 29) return null
+        val bitmap = runCatching {
+            context.contentResolver.loadThumbnail(
+                Uri.parse(path),
+                android.util.Size(320, 180),
+                null,
+            )
+        }.getOrNull() ?: return null
+        val image = bitmap.asImageBitmap()
+        cache.put(path, image)
+        return image
+    }
+}
+
+@Composable
+private fun LocalNotice(
+    title: String,
+    detail: String,
+    actionText: String,
+    onAction: () -> Unit,
+    secondaryText: String? = null,
+    onSecondary: (() -> Unit)? = null,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Movie,
+            contentDescription = null,
+            modifier = Modifier.size(48.dp),
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(text = title, fontSize = 16.sp)
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(text = detail, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(modifier = Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(onClick = onAction) { Text(actionText) }
+            if (secondaryText != null && onSecondary != null) {
+                OutlinedButton(onClick = onSecondary) { Text(secondaryText) }
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun HistoryScreen(
+    items: List<RecentItem>,
+    onPlay: (RecentItem) -> Unit,
+    onDelete: (RecentItem) -> Unit,
+    onClear: () -> Unit,
+    onBack: () -> Unit,
+) {
+    var confirmClear by remember { mutableStateOf(false) }
+    val formatter = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+            }
+            Text("播放历史", fontSize = 18.sp)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                "${items.size} 条",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            if (items.isNotEmpty()) {
+                TextButton(onClick = { confirmClear = true }) { Text("清空", fontSize = 12.sp) }
+            }
+        }
+
+        if (items.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    "还没有播放记录",
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            return
+        }
+
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
+            items(items, key = { it.path }) { item ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onPlay(item) }
+                        .padding(start = 20.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.name,
+                            fontSize = 14.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val source = when (item.kind) {
+                            EntryKind.SMB -> "NAS"
+                            EntryKind.SAF_FILE -> "文件夹"
+                            EntryKind.LOCAL_MEDIA -> "本地"
+                        }
+                        val whenText = if (item.playedAt > 0) " · " + formatter.format(Date(item.playedAt)) else ""
+                        Text(
+                            text = source + whenText,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(onClick = { onDelete(item) }) {
+                        Icon(
+                            Icons.Filled.Delete,
+                            contentDescription = "删除这条记录",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                )
+            }
+        }
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("清空播放历史？") },
+            text = { Text("只清除记录，不会删除任何文件。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    onClear()
+                }) { Text("清空") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) { Text("取消") }
+            },
+        )
+    }
+}

@@ -1,0 +1,197 @@
+package com.mxlike.player
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+
+/** 循环方式。列表循环目前等价于单个循环——还没有播放列表（v0.5）。 */
+enum class LoopMode(val label: String) {
+    OFF("关闭"),
+    SINGLE("单个循环"),
+    LIST("列表循环"),
+}
+
+enum class OrientationMode(val label: String) {
+    SENSOR("跟随重力"),
+    LANDSCAPE("锁定横屏"),
+    PORTRAIT("锁定竖屏"),
+}
+
+enum class SubtitlePreference(val label: String) {
+    OFF("关闭字幕"),
+    CHINESE("中文优先"),
+    FIRST("第一条"),
+}
+
+enum class DecoderMode(val label: String) {
+    AUTO("自动（硬解优先）"),
+    SOFTWARE("仅软解"),
+}
+
+/**
+ * 设置项都放在 SharedPreferences("mxlike_settings") 里，同时用 Compose State 镜像一份，
+ * 这样界面改了立刻反映到播放器，不需要重启页面。
+ */
+class AppSettings(context: Context) {
+
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences("mxlike_settings", Context.MODE_PRIVATE)
+
+    /** 横滑一整屏对应的秒数。 */
+    val seekSecondsPerScreen = IntSetting(prefs, "seek_seconds_per_screen", 90)
+
+    /** 左右半屏功能互换：默认左亮度、右音量。 */
+    val swapGestureSides = BoolSetting(prefs, "swap_gesture_sides", false)
+
+    /** 双击左右两侧的快进/快退步长（秒）。 */
+    val doubleTapSeconds = IntSetting(prefs, "double_tap_seconds", 10)
+
+    /** 长按加速的倍速。 */
+    val longPressSpeed = FloatSetting(prefs, "long_press_speed", 2.0f)
+
+    /** 从后台回到前台是否自动续播。 */
+    val autoResumeOnForeground = BoolSetting(prefs, "auto_resume_on_foreground", true)
+
+    /** 暂停时是否继续保持亮屏（默认关，省电）。 */
+    val keepScreenOnWhenPaused = BoolSetting(prefs, "keep_screen_on_when_paused", false)
+
+    val loopMode = EnumSetting(prefs, "loop_mode", LoopMode.entries.toList(), LoopMode.OFF)
+
+    val defaultAspect = EnumSetting(prefs, "default_aspect", AspectMode.entries.toList(), AspectMode.FIT)
+
+    val screenOrientation =
+        EnumSetting(prefs, "screen_orientation", OrientationMode.entries.toList(), OrientationMode.SENSOR)
+
+    val decoderMode = EnumSetting(prefs, "decoder_mode", DecoderMode.entries.toList(), DecoderMode.AUTO)
+
+    /** 音量增强：100–200%，libVLC 支持到 200（直通模式下无效）。 */
+    val volumeBoost = IntSetting(prefs, "volume_boost", 100)
+
+    /** HDR / 10bit 兼容模式：软件解码 + RGB 输出，HDR 片源黑屏时打开。 */
+    val hdrCompat = BoolSetting(prefs, "hdr_compat", false)
+
+    /** 记住亮度：手势调过之后，后面的视频沿用同一个亮度（MX 的行为）。 */
+    val rememberBrightness = BoolSetting(prefs, "remember_brightness", true)
+
+    /** 上次手势调到的窗口亮度（0~1）；-1 表示没调过、跟随系统。 */
+    val savedBrightness = FloatSetting(prefs, "saved_brightness", -1f)
+
+    /** 快速跳转：跳到最近关键帧，不等 preroll（更大更快，跳转点可能差几秒）。 */
+    val fastSeek = BoolSetting(prefs, "fast_seek", true)
+
+    /** SMB 专用缓存，毫秒；越小 seek 后填充越快，但越容易卡。 */
+    val smbCachingMs = IntSetting(prefs, "smb_caching_ms", 1000)
+
+    /** 网络缓冲，毫秒。 */
+    val networkCachingMs = IntSetting(prefs, "network_caching_ms", 1500)
+
+    /** 音频直通（S/PDIF / IEC61937）：把 DTS/AC3 原样送给 HDMI/功放。默认关。 */
+    val audioPassthrough = BoolSetting(prefs, "audio_passthrough", false)
+
+    /** 音画同步补偿（毫秒）。负值 = 音频提前，用于抵消蓝牙耳机延迟。 */
+    val audioDelayMs = IntSetting(prefs, "audio_delay_ms", 0)
+
+    /** 只在蓝牙输出时应用上面的补偿（换回有线/外放自动归零）。 */
+    val audioDelayOnBluetoothOnly = BoolSetting(prefs, "audio_delay_bt_only", true)
+
+    /** 字幕字号（对应 VLC freetype-rel-fontsize：12/16/20/26）。 */
+    val subtitleSize = IntSetting(prefs, "subtitle_size", 16)
+
+    /** 字幕颜色（RGB 十进制，如 0xFFFFFF = 16777215）。 */
+    val subtitleColor = IntSetting(prefs, "subtitle_color", 0xFFFFFF)
+
+    /** 字幕描边粗细（0=无，1=细，2=中，3=粗）。 */
+    val subtitleOutline = IntSetting(prefs, "subtitle_outline", 2)
+
+    /** 有中文音轨时优先用中文。 */
+    val preferChineseAudio = BoolSetting(prefs, "prefer_chinese_audio", true)
+
+    /** 按视频记住播放设置（倍速/比例/字幕偏移/音轨/字幕轨/外挂文件）。 */
+    val rememberVideoState = BoolSetting(prefs, "remember_video_state", true)
+
+    /** 字幕默认选哪条（关闭 / 中文优先 / 第一条）。 */
+    val subtitlePreference = EnumSetting(
+        prefs,
+        "subtitle_preference",
+        SubtitlePreference.entries.toList(),
+        SubtitlePreference.CHINESE,
+    )
+
+    /** 打开视频时自动加载同名字幕（.srt/.ass/.ssa/.vtt/.sub）。 */
+    val autoLoadSubtitle = BoolSetting(prefs, "auto_load_subtitle", true)
+
+    /** 是否显示 `.` 开头与 Thumbs.db 之类的条目。 */
+    val showHidden = BoolSetting(prefs, "show_hidden", false)
+
+    /** 是否记录最近播放。关掉后不再写入新记录，已有记录保留。 */
+    val recordHistory = BoolSetting(prefs, "record_history", true)
+
+    /** 切后台是否继续播放。默认关（保持"切后台暂停"），由通知栏可手动恢复。 */
+    val backgroundPlayback = BoolSetting(prefs, "background_playback", false)
+
+    /** 切后台是否自动进画中画小窗。默认关。 */
+    val autoEnterPip = BoolSetting(prefs, "auto_enter_pip", false)
+}
+
+class IntSetting(
+    private val prefs: SharedPreferences,
+    private val key: String,
+    default: Int,
+) {
+    private val state = mutableIntStateOf(prefs.getInt(key, default))
+    val value: Int get() = state.intValue
+
+    fun set(value: Int) {
+        if (state.intValue == value) return
+        state.intValue = value
+        prefs.edit().putInt(key, value).apply()
+    }
+}
+
+class FloatSetting(
+    private val prefs: SharedPreferences,
+    private val key: String,
+    default: Float,
+) {
+    private val state = mutableFloatStateOf(prefs.getFloat(key, default))
+    val value: Float get() = state.floatValue
+
+    fun set(value: Float) {
+        if (state.floatValue == value) return
+        state.floatValue = value
+        prefs.edit().putFloat(key, value).apply()
+    }
+}
+
+class BoolSetting(
+    private val prefs: SharedPreferences,
+    private val key: String,
+    default: Boolean,
+) {
+    private val state = mutableStateOf(prefs.getBoolean(key, default))
+    val value: Boolean get() = state.value
+
+    fun set(value: Boolean) {
+        if (state.value == value) return
+        state.value = value
+        prefs.edit().putBoolean(key, value).apply()
+    }
+}
+
+class EnumSetting<T : Enum<T>>(
+    private val prefs: SharedPreferences,
+    private val key: String,
+    private val all: List<T>,
+    default: T,
+) {
+    private val state = mutableIntStateOf(prefs.getInt(key, default.ordinal))
+    val value: T get() = all.getOrElse(state.intValue) { all.first() }
+
+    fun set(value: T) {
+        if (state.intValue == value.ordinal) return
+        state.intValue = value.ordinal
+        prefs.edit().putInt(key, value.ordinal).apply()
+    }
+}

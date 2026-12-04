@@ -1,0 +1,17 @@
+android.useAndroidX=true
+*.iml
+.gradle
+/local.properties
+/.idea
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+/local.properties
+app/build
+
+# 签名材料不进仓库
+/keystore.properties
+/keystore/
+

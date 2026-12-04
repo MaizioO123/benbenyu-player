@@ -1,0 +1,552 @@
+package com.mxlike.player
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
+
+@Composable
+fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    BackHandler { onBack() }
+    var confirmClearHistory by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            // 吃掉点击，避免穿透到下面的媒体库
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {}
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+            }
+            Text("设置", fontSize = 20.sp, fontWeight = FontWeight.Medium)
+        }
+
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
+            item { SectionHeader("手势") }
+            item {
+                ChoiceRow(
+                    title = "横滑一整屏",
+                    options = listOf(60, 90, 120),
+                    selected = settings.seekSecondsPerScreen.value,
+                    label = { "${it} 秒" },
+                    onSelect = { settings.seekSecondsPerScreen.set(it) },
+                )
+            }
+            item {
+                SwitchRow(
+                    title = "左右区域互换",
+                    subtitle = "默认左边调亮度、右边调音量",
+                    checked = settings.swapGestureSides.value,
+                    onChange = { settings.swapGestureSides.set(it) },
+                )
+            }
+            item {
+                ChoiceRow(
+                    title = "双击两侧步长",
+                    options = listOf(5, 10, 30),
+                    selected = settings.doubleTapSeconds.value,
+                    label = { "±${it} 秒" },
+                    onSelect = { settings.doubleTapSeconds.set(it) },
+                )
+            }
+            item {
+                ChoiceRow(
+                    title = "长按加速",
+                    options = listOf(1.5f, 2f, 3f),
+                    selected = settings.longPressSpeed.value,
+                    label = { "%.1fx".format(it) },
+                    onSelect = { settings.longPressSpeed.set(it) },
+                )
+            }
+
+            item { SectionHeader("播放") }
+            item {
+                SwitchRow(
+                    title = "回到前台自动续播",
+                    subtitle = "默认开：切出去会暂停，切回来自动接着播；关掉则需手动点播放",
+                    checked = settings.autoResumeOnForeground.value,
+                    onChange = { settings.autoResumeOnForeground.set(it) },
+                )
+            }
+            item {
+                SwitchRow(
+                    title = "暂停时保持亮屏",
+                    subtitle = "默认关，省电；开启后暂停也不熄屏",
+                    checked = settings.keepScreenOnWhenPaused.value,
+                    onChange = { settings.keepScreenOnWhenPaused.set(it) },
+                )
+            }
+            item {
+                ChoiceRow(
+                    title = "循环播放",
+                    options = LoopMode.entries,
+                    selected = settings.loopMode.value,
+                    label = { it.label },
+                    onSelect = { settings.loopMode.set(it) },
+                )
+            }
+
+            item {
+                SwitchRow(
+                    title = "HDR 兼容模式",
+                    subtitle = "HDR/10bit 片源黑屏时打开：改用软件解码 + RGB 输出，更耗电但兼容性更好",
+                    checked = settings.hdrCompat.value,
+                    onChange = { settings.hdrCompat.set(it) },
+                )
+            }
+            item {
+                SwitchRow(
+                    title = "快速跳转",
+                    subtitle = "拖进度条后直接落到最近关键帧，不等精确解码；更快，但落点可能差几秒",
+                    checked = settings.fastSeek.value,
+                    onChange = { settings.fastSeek.set(it) },
+                )
+            }
+            item {
+                SwitchRow(
+                    title = "记住每部片子的设置",
+                    subtitle = "倍速、比例、字幕偏移、音轨/字幕轨、手动加载的外挂文件，下次打开自动恢复",
+                    checked = settings.rememberVideoState.value,
+                    onChange = { settings.rememberVideoState.set(it) },
+                )
+            }
+            item {
+                SwitchRow(
+                    title = "记录播放历史",
+                    subtitle = "关掉后不再写入新记录，已有记录保留",
+                    checked = settings.recordHistory.value,
+                    onChange = { settings.recordHistory.set(it) },
+                )
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "已有 ${recent.items.size} 条播放记录",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { confirmClearHistory = true }) { Text("清空播放历史") }
+                }
+            }
+            item {
+                SwitchRow(
+                    title = "切后台继续播放",
+                    subtitle = "默认关：保持暂停。打开后后台继续出声，由通知栏控制",
+                    checked = settings.backgroundPlayback.value,
+                    onChange = { settings.backgroundPlayback.set(it) },
+                )
+            }
+            item {
+                SwitchRow(
+                    title = "切后台自动进小窗",
+                    subtitle = "画中画；默认关，播放页右上角也可手动进入",
+                    checked = settings.autoEnterPip.value,
+                    onChange = { settings.autoEnterPip.set(it) },
+                )
+            }
+
+            item { SectionHeader("画面") }
+            item {
+                ChoiceRow(
+                    title = "默认比例",
+                    options = AspectMode.entries,
+                    selected = settings.defaultAspect.value,
+                    label = { it.label },
+                    onSelect = { settings.defaultAspect.set(it) },
+                )
+            }
+            item {
+                ChoiceRow(
+                    title = "屏幕方向",
+                    options = OrientationMode.entries,
+                    selected = settings.screenOrientation.value,
+                    label = { it.label },
+                    onSelect = { settings.screenOrientation.set(it) },
+                )
+            }
+            item {
+                Text(
+                    "平板上始终跟随重力：Android 12L+ 不允许应用锁定方向，强制锁定会被系统压成一条窄屏。",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                )
+            }
+            item {
+                SwitchRow(
+                    title = "记住亮度",
+                    subtitle = "左半屏上下滑调的亮度会沿用到之后的视频；关掉则每个视频都从系统亮度开始。" +
+                        "退出播放页时亮度仍会还给系统",
+                    checked = settings.rememberBrightness.value,
+                    onChange = {
+                        settings.rememberBrightness.set(it)
+                        if (!it) settings.savedBrightness.set(-1f)
+                    },
+                )
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val saved = settings.savedBrightness.value
+                    Text(
+                        text = if (saved >= 0f) {
+                            "当前记忆亮度：${(saved * 100).toInt()}%"
+                        } else {
+                            "当前记忆亮度：跟随系统"
+                        },
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = { settings.savedBrightness.set(-1f) },
+                        enabled = saved >= 0f,
+                    ) {
+                        Text("恢复系统亮度")
+                    }
+                }
+            }
+
+            item { SectionHeader("解码与网络") }
+            item {
+                ChoiceRow(
+                    title = "解码方式",
+                    options = DecoderMode.entries,
+                    selected = settings.decoderMode.value,
+                    label = { it.label },
+                    onSelect = { settings.decoderMode.set(it) },
+                )
+            }
+            item {
+                ChoiceRow(
+                    title = "SMB 缓存",
+                    options = listOf(500, 1000, 2000),
+                    selected = settings.smbCachingMs.value,
+                    label = { "${it} 毫秒" },
+                    onSelect = { settings.smbCachingMs.set(it) },
+                )
+            }
+            item {
+                ChoiceRow(
+                    title = "网络缓冲",
+                    options = listOf(500, 1500, 3000),
+                    selected = settings.networkCachingMs.value,
+                    label = { "${it} ms" },
+                    onSelect = { settings.networkCachingMs.set(it) },
+                )
+            }
+
+            item { SectionHeader("音频") }
+            item {
+                SwitchRow(
+                    title = "音频直通（S/PDIF）",
+                    subtitle = "接 HDMI/功放时把 DTS/AC3 原样输出，音质更完整；耳机/蓝牙下请关闭。重新播放后生效",
+                    checked = settings.audioPassthrough.value,
+                    onChange = { settings.audioPassthrough.set(it) },
+                )
+            }
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                ) {
+                    Text("音画同步补偿：${settings.audioDelayMs.value} 毫秒", fontSize = 15.sp)
+                    Text(
+                        "负值让音频提前。蓝牙耳机 AAC / LDAC 常见需要 −200 ~ −350 毫秒；插线或外放时应归零。",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "音量增强：" + settings.volumeBoost.value + "%",
+                        fontSize = 15.sp,
+                        modifier = Modifier.padding(top = 12.dp),
+                    )
+                    Slider(
+                        value = settings.volumeBoost.value.toFloat(),
+                        onValueChange = { settings.volumeBoost.set((it / 10).roundToInt() * 10) },
+                        valueRange = 100f..200f,
+                        steps = 9,
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color(0xFF29B6F6),
+                            activeTrackColor = Color(0xFF29B6F6),
+                        ),
+                    )
+                    Text(
+                        "只对解码后的 PCM 生效；直通（S/PDIF）下无效。超过 150% 可能失真",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Slider(
+                        value = settings.audioDelayMs.value.toFloat(),
+                        onValueChange = { settings.audioDelayMs.set((it / 10).roundToInt() * 10) },
+                        valueRange = -500f..500f,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("仅在蓝牙输出时应用", fontSize = 14.sp)
+                            Text(
+                                "换回有线/外放时自动按 0 处理（MX 也是这个逻辑）",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = settings.audioDelayOnBluetoothOnly.value,
+                            onCheckedChange = { settings.audioDelayOnBluetoothOnly.set(it) },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        listOf(0, -100, -200, -300, -400).forEach { preset ->
+                            TextButton(
+                                onClick = { settings.audioDelayMs.set(preset) },
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp),
+                            ) {
+                                Text(if (preset == 0) "归零" else "$preset 毫秒", fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                SwitchRow(
+                    title = "优先中文音轨",
+                    subtitle = "打开视频时如果封了中文音轨，自动切过去（之后仍可手动切）",
+                    checked = settings.preferChineseAudio.value,
+                    onChange = { settings.preferChineseAudio.set(it) },
+                )
+            }
+
+            item { SectionHeader("字幕") }
+            item {
+                ChoiceRow(
+                    title = "默认字幕",
+                    options = SubtitlePreference.entries,
+                    selected = settings.subtitlePreference.value,
+                    label = { it.label },
+                    onSelect = { settings.subtitlePreference.set(it) },
+                )
+            }
+            item {
+                ChoiceRow(
+                    title = "字号",
+                    options = listOf(12, 16, 20, 24),
+                    selected = settings.subtitleSize.value,
+                    label = { when (it) { 12 -> "小"; 16 -> "标准"; 20 -> "大"; else -> "特大" } },
+                    onSelect = { settings.subtitleSize.set(it) },
+                )
+            }
+            item {
+                ChoiceRow(
+                    title = "颜色",
+                    options = listOf(0xFFFFFF, 0xFFFF00, 0x00FFFF, 0x00FF00),
+                    selected = settings.subtitleColor.value,
+                    label = { when (it) { 0xFFFF00 -> "黄"; 0x00FFFF -> "青"; 0x00FF00 -> "绿"; else -> "白" } },
+                    onSelect = { settings.subtitleColor.set(it) },
+                )
+            }
+            item {
+                ChoiceRow(
+                    title = "描边",
+                    options = listOf(0, 1, 2, 3),
+                    selected = settings.subtitleOutline.value,
+                    label = { when (it) { 0 -> "无"; 1 -> "细"; 2 -> "中"; else -> "粗" } },
+                    onSelect = { settings.subtitleOutline.set(it) },
+                )
+            }
+            item {
+                SwitchRow(
+                    title = "自动加载同名字幕",
+                    subtitle = "同目录下与视频同名的 .srt/.ass/.ssa/.vtt 会自动挂上（最多 3 个）",
+                    checked = settings.autoLoadSubtitle.value,
+                    onChange = { settings.autoLoadSubtitle.set(it) },
+                )
+            }
+            item {
+                Text(
+                    "样式作用于 SRT/VTT 等文本字幕；ASS/SSA 自带样式会覆盖这些设置。改完下次打开视频生效。",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                )
+            }
+
+            item { SectionHeader("浏览") }
+            item {
+                SwitchRow(
+                    title = "显示隐藏项",
+                    subtitle = "开关控制 . 开头的条目与 Thumbs.db",
+                    checked = settings.showHidden.value,
+                    onChange = { settings.showHidden.set(it) },
+                )
+            }
+
+            item {
+                Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
+                    TextButton(
+                        onClick = {
+                            runCatching { context.startActivity(Diagnostics.shareIntent(context)) }
+                        },
+                    ) {
+                        Text("分享诊断日志", fontSize = 13.sp)
+                    }
+                    Text(
+                        "记录播放过程、解码器与画面输出状态（不含画面和文件内容），排查黑屏类问题用",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            item {
+                Text(
+                    text = "笨笨鱼player v${BuildConfig.VERSION_NAME} · libVLC 3.6.2",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(24.dp),
+                )
+            }
+        }
+    }
+
+    if (confirmClearHistory) {
+        AlertDialog(
+            onDismissRequest = { confirmClearHistory = false },
+            title = { Text("清空播放历史？") },
+            text = { Text("只清除记录，不会删除任何文件。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    recent.clear()
+                    confirmClearHistory = false
+                }) { Text("清空") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearHistory = false }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SectionHeader(title: String) {
+    Text(
+        text = title,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Medium,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 20.dp, top = 18.dp, bottom = 6.dp),
+    )
+}
+
+@Composable
+private fun SwitchRow(
+    title: String,
+    subtitle: String? = null,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, fontSize = 15.sp)
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun <T> ChoiceRow(
+    title: String,
+    options: List<T>,
+    selected: T,
+    label: (T) -> String,
+    onSelect: (T) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
+        Text(text = title, fontSize = 15.sp)
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            options.forEach { option ->
+                FilterChip(
+                    selected = option == selected,
+                    onClick = { onSelect(option) },
+                    label = { Text(label(option), fontSize = 12.sp) },
+                )
+            }
+        }
+    }
+}

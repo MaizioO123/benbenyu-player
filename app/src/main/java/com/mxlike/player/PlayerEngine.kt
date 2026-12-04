@@ -1,0 +1,1761 @@
+package com.mxlike.player
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.os.ParcelFileDescriptor
+import java.io.File
+import android.provider.OpenableColumns
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Handler
+import android.os.Build
+import android.os.Looper
+import android.os.SystemClock
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import org.videolan.libvlc.LibVLC
+import org.videolan.libvlc.Media
+import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.interfaces.IMedia
+import org.videolan.libvlc.interfaces.IVLCVout
+import org.videolan.libvlc.util.VLCVideoLayout
+
+data class MediaInfoRow(val label: String, val value: String)
+
+data class AudioTrackInfo(
+    val id: Int,
+    val name: String,
+    val detail: String,
+    val isChinese: Boolean,
+    val external: Boolean,
+)
+
+data class SubtitleTrackInfo(
+    val id: Int,
+    val name: String,
+    val detail: String,
+    val isChinese: Boolean,
+    val external: Boolean,
+)
+
+enum class AspectMode(val label: String) {
+    FIT("适应屏幕"),
+    CROP("裁剪填满"),
+    STRETCH("拉伸铺满"),
+    RATIO_16_9("16:9"),
+    RATIO_4_3("4:3"),
+    ORIGINAL("原始大小"),
+}
+
+/**
+ * libVLC 封装。所有方法都应在主线程调用。
+ *
+ * v0.3.4 起：画面比例/解码方式/网络缓冲/循环来自 [AppSettings]；
+ * 增加音频焦点处理（来电、别的 App 抢焦点会自动暂停或压低音量）与耳机拔出暂停。
+ */
+class PlayerEngine(context: Context, private val settings: AppSettings) {
+
+    private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var libVlc: LibVLC = createLibVlc()
+
+    var mediaPlayer: MediaPlayer = createMediaPlayer(libVlc)
+        private set
+
+    /** 当前 LibVLC 实例对应的配置签名（直通 + 字幕样式）；变了就重建。 */
+    private var configSignature: String = ""
+
+    private val prefs = appContext.getSharedPreferences("mxlike", Context.MODE_PRIVATE)
+    private val audioManager =
+        appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
+    private var speedState by mutableFloatStateOf(1f)
+
+    /** 只读展示用；设置请走 [setSpeed]。 */
+    val speed: Float get() = speedState
+    var title by mutableStateOf("")
+    var hasMedia by mutableStateOf(false)
+
+    /** 轨道表版本号：每次播放/切轨事件自增，让菜单重组刷新。 */
+    var tracksVersion by mutableIntStateOf(0)
+
+    /** 当前播放列表（同系列剧集），为空表示单文件播放。 */
+    var playlist by mutableStateOf<List<PlaylistItem>>(emptyList())
+        private set
+
+    var playlistIndex by mutableIntStateOf(-1)
+        private set
+
+    val hasNext: Boolean
+        get() = playlistIndex >= 0 && playlistIndex + 1 < playlist.size
+    var aspectMode by mutableStateOf(AspectMode.FIT)
+    var subtitleDelayMs by mutableLongStateOf(0L)
+    var errorMessage by mutableStateOf<String?>(null)
+
+    /** 一次性提示（如"耳机已拔出"），显示后由界面清空。 */
+    var notice by mutableStateOf<String?>(null)
+
+    /** 当前是否有蓝牙输出（A2DP / LE Audio），界面用来提示补偿值是否生效。 */
+    var bluetoothActive by mutableStateOf(false)
+        private set
+
+    private var currentSource: String? = null
+
+    /** 本次是否已经看到过视频输出（Vout 事件）。用来判断"有声没画面"的黑屏。 */
+    private var voutSeen = false
+
+    /** 画面还没挂上时先别解码：硬件解码器在无 surface 的情况下初始化会失败（表现为黑屏有声）。 */
+    private var pendingPlayAfterAttach = false
+
+    /** HDR 兼容模式：设置里打开，或遇到解码失败后本次会话自动打开。 */
+    private var forceSoftDecodeValue by mutableStateOf(false)
+
+    /** 用属性包装一层，切换后 Compose 才会重新组合（按钮文字要跟着变）。 */
+    private var forceSoftDecode: Boolean
+        get() = forceSoftDecodeValue
+        set(value) {
+            forceSoftDecodeValue = value
+        }
+
+    /** 每个媒体只自动重试一次软件解码。 */
+    private var softRetryAttempted = false
+
+    /** 重试时要恢复的播放位置（毫秒，-1 表示不覆盖）。 */
+    private var retryResumeMs = -1L
+
+    /** 上一次切换软解的时间：重建解码器期间主线程会卡住，排队进来的重复点击要丢掉。 */
+    private var lastSoftToggleAtMs = 0L
+
+    /** 软解状态变更计数，Compose 读它来刷新按钮文字。 */
+
+    /** 最近一次 seek 的目标位置与发起时间，用于卡死诊断。 */
+    private var lastSeekTargetMs = -1L
+    private var lastSeekAtMs = 0L
+
+    /** 心跳里的卡死检测：连续几次心跳位置没动。 */
+    private var lastHeartbeatPos = -1L
+    private var stallTicks = 0
+    private var stallRecoveryCount = 0
+
+    /** 最近一次 openUri 的 Uri，用于重试时重新打开。 */
+    private var lastOpenUri: Uri? = null
+
+    /** 视频视图是否已经真正挂到 libVLC 上（尺寸就绪后才挂）。 */
+    private var viewsAttached = false
+
+    /** content:// 必须用文件描述符交给 libVLC，否则打不开。 */
+    private var openFd: ParcelFileDescriptor? = null
+
+    /** 本次打开媒体时要自动挂上的外挂字幕（本地 content:// 或带凭据的 smb MRL）。 */
+    private var pendingSubtitles: List<String> = emptyList()
+
+    /** 外挂轨道：ES id → 文件名，用于在菜单里标出"外挂"。 */
+    private val externalAudioNames = mutableMapOf<Int, String>()
+    private val externalSubtitleNames = mutableMapOf<Int, String>()
+
+    /** 每次打开新媒体只自动选一次轨道。 */
+    private var trackPreferenceApplied = false
+
+    private val videoStates = VideoStateStore(appContext)
+
+    /** 记住外挂文件的 URI，供下次重播时重新挂载。 */
+    private val externalSubtitleUris = mutableListOf<String>()
+    private val externalAudioUris = mutableListOf<String>()
+
+    /** 上次保存的音轨/字幕轨选择（id + 名字），轨道就绪后尝试恢复。 */
+    private var desiredAudioTrack: Pair<Int, String>? = null
+    private var desiredSubtitleTrack: Pair<Int, String>? = null
+
+    /** 本次打开要重新挂载的外挂音轨。 */
+    private var pendingAudios: List<String> = emptyList()
+
+    /** 同名自动匹配到的字幕（每次打开媒体前设置）。 */
+    private var autoMatchedSubtitles: List<String> = emptyList()
+
+    /** 本次打开恢复的倍速（-1 表示不恢复）。 */
+    private var storedSpeed: Float = -1f
+
+    private fun storedSpeedForCurrent(): Float = if (storedSpeed > 0f) storedSpeed else 1f
+    private var released = false
+    private var pendingResume = 0L
+    private var resumeApplied = true
+    private var resumeOnFocusGain = false
+    private var volumeBeforeDuck = -1
+
+    private var rememberPasswordState by mutableStateOf(prefs.getBoolean(KEY_REMEMBER_PASSWORD, true))
+
+    /** 是否把 NAS 密码加密保存在本机；设置请走 [setRememberPassword]。 */
+    val rememberPassword: Boolean get() = rememberPasswordState
+
+    /** 已保存的密码，仅供界面预填；没保存过就是空串。 */
+    var savedPassword by mutableStateOf("")
+        private set
+
+    var lastServer by mutableStateOf(prefs.getString(KEY_SERVER, "") ?: "")
+    var lastUser by mutableStateOf(prefs.getString(KEY_USER, "") ?: "")
+
+    var videoLayout: VLCVideoLayout? = null
+        private set
+
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && isPlaying()) {
+                pause()
+                notice = "耳机已断开，已暂停播放"
+            }
+        }
+    }
+
+    private val focusRequest: AudioFocusRequest? = audioManager?.let { am ->
+        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build()
+            )
+            .setWillPauseWhenDucked(false)
+            .setOnAudioFocusChangeListener { change -> onFocusChange(change) }
+            .build()
+    }
+
+    private val deviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) = reapplyAudioDelay()
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) = reapplyAudioDelay()
+    }
+
+    init {
+        savedPassword = if (rememberPassword) SecureStore.loadPassword(appContext) else ""
+        runCatching { audioManager?.registerAudioDeviceCallback(deviceCallback, mainHandler) }
+        runCatching {
+            ContextCompat.registerReceiver(
+                appContext,
+                noisyReceiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
+    }
+
+    private fun createLibVlc(): LibVLC {
+        val options = arrayListOf(
+            "--audio-time-stretch",
+            "--no-drop-late-frames",
+            "--no-skip-frames",
+        )
+        // HDR/10bit：部分设备硬解会黑屏，兼容模式下改软解 + RGB 输出
+        // （普通软解切换走 Media 级选项，见 buildMedia）
+        if (settings.hdrCompat.value) {
+            options.add("--avcodec-hw=none")
+            options.add("--android-display-chroma=RV32")
+        } else {
+            options.add("--avcodec-hw=any")
+        }
+        // 直通：把 DTS/AC3/EAC3 原样（IEC61937）送给 HDMI/功放
+        if (settings.audioPassthrough.value) {
+            options.add("--spdif")
+        }
+        // 字幕样式（作用于文本字幕；ASS/SSA 自带样式会覆盖这些设置）
+        options.add("--freetype-rel-fontsize=${settings.subtitleSize.value}")
+        options.add("--freetype-color=${settings.subtitleColor.value}")
+        if (settings.subtitleOutline.value > 0) {
+            options.add("--freetype-outline-thickness=${settings.subtitleOutline.value}")
+            options.add("--freetype-outline-color=0x000000")
+        } else {
+            options.add("--freetype-outline-thickness=0")
+        }
+        // 本地真实路径下让 VLC 自己找同名字幕（content:// 与 smb:// 由 App 侧匹配）
+        options.add("--sub-autodetect-file")
+        // 快速跳转：只落到最近关键帧，跳过 seek 后的 preroll 解码（MX 的 fast_seek 就是这个思路）
+        if (settings.fastSeek.value) {
+            options.add("--input-fast-seek")
+        }
+        // 调试包多打一层 libVLC 日志，诊断时能抄进 logcat（见 Diagnostics.captureLogcat）
+        if (BuildConfig.DEBUG) {
+            options.add("--verbose=2")
+        }
+        return LibVLC(appContext, options)
+    }
+
+    private fun createMediaPlayer(vlc: LibVLC): MediaPlayer =
+        MediaPlayer(vlc).also { player ->
+            player.setEventListener { event -> handleEvent(event.type) }
+        }
+
+    private fun handleEvent(type: Int) {
+        tracksVersion++
+        when (type) {
+            MediaPlayer.Event.Playing -> {
+                Diagnostics.log(
+                    "Event",
+                    "Playing pos=" + runCatching { mediaPlayer.time }.getOrDefault(-1L) +
+                        "ms 最近seek=" + (if (lastSeekTargetMs >= 0) formatDurationMs(lastSeekTargetMs) else "-"),
+                )
+                applyVolumeBoost()
+                armAbTicker()
+                applyResumeIfNeeded()
+                mainHandler.postDelayed({ applyTrackPreferences() }, 600)
+                armHeartbeat()
+            }
+            MediaPlayer.Event.Vout -> {
+                if (!voutSeen) {
+                    voutSeen = true
+                    Diagnostics.log("Event", "第一次 Vout：视频输出已建立")
+                    logTrackSnapshot("Vout")
+                }
+            }
+
+            MediaPlayer.Event.EndReached -> {
+                Diagnostics.log("Event", "EndReached")
+                handleEndReached()
+            }
+            MediaPlayer.Event.EncounteredError -> {
+                Diagnostics.log(
+                    "Event",
+                    "EncounteredError source=" + maskCredential(currentSource ?: "-") +
+                        " pwdLen=" + passwordLengthIn(currentSource ?: "") +
+                        " openFd=" + (openFd != null) +
+                        " tracks=" + (runCatching { mediaPlayer.videoTracks?.size ?: 0 }.getOrDefault(0)),
+                )
+                Diagnostics.captureLogcat("解码错误")
+                val canRetry = !softRetryAttempted && !settings.hdrCompat.value && !forceSoftDecode
+                if (canRetry) {
+                    softRetryAttempted = true
+                    forceSoftDecode = true
+                    retryResumeMs = currentPosition()
+                    val uri = lastOpenUri
+                    val source = currentSource
+                    notice = "画面解码失败，已改用软件解码重试"
+                    mainHandler.postDelayed({
+                        if (released) return@postDelayed
+                        if (uri != null) openUri(uri, emptyList())
+                        else source?.let { start(it, null) }
+                    }, 500)
+                } else {
+                    errorMessage =
+                        "无法播放：文件损坏、编码不支持或网络中断。HDR/10bit 片源可到设置里打开「HDR 兼容模式」"
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    /**
+     * 直通开关是 LibVLC 创建期选项，运行中改不了。
+     * 这里在「打开新视频」之前检查一次，需要时整块重建（画布会重新挂载）。
+     */
+    private fun configSignatureOf(): String = buildString {
+        append(settings.audioPassthrough.value).append('|')
+        append(settings.subtitleSize.value).append('|')
+        append(settings.subtitleColor.value).append('|')
+        append(settings.subtitleOutline.value).append('|')
+        append(settings.fastSeek.value).append('|')
+        append(settings.hdrCompat.value).append('|')
+        append(forceSoftDecode)
+    }
+
+    private fun ensurePlayerConfig() {
+        val want = configSignatureOf()
+        if (configSignature.isEmpty()) {
+            configSignature = want
+            return
+        }
+        if (want == configSignature) return
+        configSignature = want
+
+        // 先存旧媒体的进度，避免重建时丢掉
+        savePosition()
+        val layout = videoLayout
+        val t0 = SystemClock.elapsedRealtime()
+        runCatching { mediaPlayer.stop() }
+        val t1 = SystemClock.elapsedRealtime()
+        runCatching { mediaPlayer.setEventListener(null) }
+        if (layout != null) runCatching { mediaPlayer.detachViews() }
+        runCatching { mediaPlayer.release() }
+        val t2 = SystemClock.elapsedRealtime()
+        runCatching { libVlc.release() }
+        val t3 = SystemClock.elapsedRealtime()
+
+        libVlc = createLibVlc()
+        mediaPlayer = createMediaPlayer(libVlc)
+        videoLayout = null
+        if (layout != null) attach(layout)
+        val t4 = SystemClock.elapsedRealtime()
+        applyVolumeBoost()
+        notice = "播放设置已更新，下次打开视频时生效"
+        Diagnostics.log(
+            "Perf",
+            "重建解码器：stop=" + (t1 - t0) + "ms release=" + (t2 - t1) +
+                "ms libvlc=" + (t3 - t2) + "ms attach=" + (t4 - t3) + "ms 合计=" + (t4 - t0) + "ms",
+        )
+    }
+
+    /** 设置页调用：只改配置，下次打开视频时重建生效。 */
+    fun setAudioPassthrough(enabled: Boolean) {
+        if (settings.audioPassthrough.value == enabled) return
+        settings.audioPassthrough.set(enabled)
+        notice = if (enabled) "音频直通已开启，重新播放后生效" else "音频直通已关闭，重新播放后生效"
+    }
+
+    // ---------- 音频焦点 ----------
+
+    private fun requestFocus() {
+        val am = audioManager ?: return
+        val request = focusRequest ?: return
+        runCatching { am.requestAudioFocus(request) }
+    }
+
+    private fun abandonFocus() {
+        val am = audioManager ?: return
+        val request = focusRequest ?: return
+        runCatching { am.abandonAudioFocusRequest(request) }
+    }
+
+    private fun onFocusChange(change: Int) {
+        if (released) return
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                resumeOnFocusGain = false
+                if (isPlaying()) pauseBySystem()
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                resumeOnFocusGain = isPlaying()
+                if (isPlaying()) pauseBySystem()
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> duck()
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                unduck()
+                if (resumeOnFocusGain) {
+                    resumeOnFocusGain = false
+                    play()
+                }
+            }
+        }
+    }
+
+    /** 被系统/其他 App 打断时的暂停：不放弃焦点，等 GAIN 回来再续播。 */
+    private fun pauseBySystem() {
+        mediaPlayer.pause()
+        savePosition()
+    }
+
+    private fun duck() {
+        if (volumeBeforeDuck >= 0) return
+        volumeBeforeDuck = mediaPlayer.volume
+        mediaPlayer.volume = (volumeBeforeDuck / 4).coerceAtLeast(5)
+    }
+
+    private fun unduck() {
+        if (volumeBeforeDuck < 0) return
+        mediaPlayer.volume = volumeBeforeDuck
+        volumeBeforeDuck = -1
+    }
+
+    // ---------- 画面挂载 ----------
+
+    fun attach(layout: VLCVideoLayout) {
+        if (released) return
+        if (videoLayout === layout) {
+            maybeAttachViews()
+            return
+        }
+        detach()
+        videoLayout = layout
+        surfaceHooked = false
+        maybeAttachViews()
+        // 布局可能还没完成测量（宽度/高度还是 0），post 到下一帧再试一次，并在布局变化时兜底
+        layout.post { maybeAttachViews() }
+        layout.postDelayed({ maybeAttachViews() }, 300)
+        layout.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> maybeAttachViews() }
+    }
+
+    /** 尺寸为 0 时 attachViews 会让 libVLC 创建立 0x0 的视频输出并永久失败，所以等尺寸就绪再挂。 */
+    private fun maybeAttachViews() {
+        val layout = videoLayout
+        if (layout == null) {
+            Diagnostics.log("Attach", "maybeAttachViews: 还没有 layout")
+            return
+        }
+        if (viewsAttached) return
+        if (layout.width <= 0 || layout.height <= 0) {
+            Diagnostics.log("Attach", "maybeAttachViews: 尺寸未就绪 " + layout.width + "x" + layout.height)
+            return
+        }
+        viewsAttached = true
+        Diagnostics.log("Attach", "attachViews " + layout.width + "x" + layout.height)
+        mediaPlayer.attachViews(layout, null, true, false)
+        hookSurface(layout)
+        applyAspect()
+        if (pendingPlayAfterAttach) {
+            pendingPlayAfterAttach = false
+            mediaPlayer.play()
+            armVoutWatchdog()
+        }
+    }
+
+    fun detach() {
+        if (released) return
+        videoLayout = null
+        viewsAttached = false
+        runCatching { mediaPlayer.detachViews() }
+    }
+
+    // ---------- 视频 surface 生命周期 ----------
+    //
+    // 弹系统文件选择器（加载外挂字幕/音轨）会把播放页切到后台，SurfaceView 的 surface
+    // 会被系统回收；回来时如果只是 play()，libVLC 还指着已销毁的 surface，结果就是
+    // 「黑屏但声音正常」。所以 surface 重建后必须重新 attachViews 一次。
+
+    /** surface 是否被回收过（回来后需要重挂）。 */
+    private var surfaceLost = false
+
+    /** surface 被回收时是否正在播放，回来后要接着播。 */
+    private var wasPlayingOnSurfaceLoss = false
+
+    /** 是否已经给视频 SurfaceView 装过回调（每个 layout 只装一次）。 */
+    private var surfaceHooked = false
+
+    private val surfaceCallback = object : SurfaceHolder.Callback {
+        override fun surfaceCreated(holder: SurfaceHolder) {
+            val lost = surfaceLost
+            Diagnostics.log(
+                "Surface",
+                "surfaceCreated 画面 surface 建立 之前丢过=" + lost +
+                    " viewsAttached=" + viewsAttached +
+                    " 待补播=" + wasPlayingOnSurfaceLoss,
+            )
+            surfaceLost = false
+            if (!lost && viewsAttached) {
+                // 首次挂载时的 surfaceCreated：不用重挂
+                return
+            }
+            if (wasPlayingOnSurfaceLoss) {
+                pendingPlayAfterAttach = true
+                wasPlayingOnSurfaceLoss = false
+            }
+            // surface 被回收后重建：这是新对象，libVLC 手里的旧 surface 已失效，必须重挂
+            mainHandler.post { reattachVideo("surfaceCreated", force = true) }
+        }
+
+        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+            Diagnostics.log("Surface", "surfaceChanged " + width + "x" + height)
+        }
+
+        override fun surfaceDestroyed(holder: SurfaceHolder) {
+            surfaceLost = true
+            viewsAttached = false
+            wasPlayingOnSurfaceLoss = runCatching { mediaPlayer.isPlaying }.getOrDefault(false)
+            // 照 MX 的做法：销毁的当下就解绑，别让 libVLC 攥着已经废掉的 surface
+            // 等回到前台再解绑；解绑后重绑时 vout 才是全新初始化的。
+            val t0 = SystemClock.elapsedRealtime()
+            runCatching { mediaPlayer.detachViews() }
+            Diagnostics.log(
+                "Surface",
+                "surfaceDestroyed（surface 被系统回收，当时在播放=" + wasPlayingOnSurfaceLoss +
+                    "，已立即解绑 " + (SystemClock.elapsedRealtime() - t0) + "ms）",
+            )
+        }
+    }
+
+    private fun hookSurface(layout: VLCVideoLayout) {
+        if (surfaceHooked) return
+        val surfaceView = findSurfaceView(layout) ?: return
+        surfaceHooked = true
+        runCatching { surfaceView.holder.addCallback(surfaceCallback) }
+        Diagnostics.log("Surface", "已监听视频 surface 生命周期")
+    }
+
+    private fun findSurfaceView(root: View): SurfaceView? {
+        if (root is SurfaceView) return root
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                findSurfaceView(root.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /**
+     * 重新把画面挂到 libVLC 上。[force] 为真时无条件重挂（surface 换了对象）。
+     * 非强制时只在确实没挂上时动手，避免每次回前台都闪一下黑。
+     */
+    fun reattachVideo(reason: String, force: Boolean = false) {
+        if (released) return
+        val layout = videoLayout ?: return
+        if (!force && !surfaceLost && viewsAttached) return
+        if (layout.width <= 0 || layout.height <= 0) return
+        Diagnostics.log(
+            "Surface",
+            "重挂画面 reason=" + reason + " 尺寸=" + layout.width + "x" + layout.height +
+                " surfaceLost=" + surfaceLost,
+        )
+        if (viewsAttached) runCatching { mediaPlayer.detachViews() }
+        viewsAttached = false
+        surfaceLost = false
+        // 挂完要接着播的情况先记下来：maybeAttachViews 里会清掉 pendingPlayAfterAttach
+        val willResumePlayback = pendingPlayAfterAttach
+        maybeAttachViews()
+        // 暂停时 VLC 不会主动往新 surface 推帧，回来仍是黑的；
+        // 把位置重设一次，逼它解出当前位置的画面（MX 是靠重绑后重置解码器做到这点）。
+        if (!willResumePlayback && viewsAttached && hasMedia &&
+            !runCatching { mediaPlayer.isPlaying }.getOrDefault(false)
+        ) {
+            val pos = currentPosition()
+            Diagnostics.log("Surface", "暂停中重挂，重设位置以刷新画面 pos=" + pos)
+            runCatching { mediaPlayer.time = pos }
+        }
+    }
+
+    /**
+     * 从文件选择器 / 设置 / 后台回来：先把画面修好，再恢复播放。
+     * 顺序反了就是「黑屏有声音」——之前加载外挂字幕返回后黑屏就是这个原因。
+     */
+    fun onReturnToForeground(shouldPlay: Boolean) {
+        if (released) return
+        Diagnostics.log(
+            "Surface",
+            "回前台 shouldPlay=" + shouldPlay +
+                " surfaceLost=" + surfaceLost +
+                " viewsAttached=" + viewsAttached +
+                " playing=" + runCatching { mediaPlayer.isPlaying }.getOrDefault(false),
+        )
+        if (!surfaceLost && viewsAttached) {
+            if (shouldPlay) {
+                pendingPlayAfterAttach = false
+                requestFocus()
+                mediaPlayer.play()
+                armVoutWatchdog()
+            }
+            return
+        }
+        // 要让 maybeAttachViews 挂完就自动补播
+        pendingPlayAfterAttach = shouldPlay
+        // surface 可能还在重建，先让 surfaceCreated 回调去重挂，这里再兜两次
+        mainHandler.postDelayed({ reattachVideo("回前台+250ms") }, 250)
+        mainHandler.postDelayed({ reattachVideo("回前台+900ms") }, 900)
+    }
+
+    /** 窗口尺寸变化后（旋转、分屏）重新套用比例。 */
+    fun onSurfaceResized() {
+        if (released || videoLayout == null) return
+        maybeAttachViews()
+        applyAspect()
+    }
+
+    // ---------- 打开媒体 ----------
+
+    /** A-B 循环：aPoint < 0 表示未启用；bPoint > aPoint 且 > 0 表示已生效。 */
+    var abA by mutableLongStateOf(-1L)
+        private set
+    var abB by mutableLongStateOf(-1L)
+        private set
+
+    val abActive: Boolean
+        get() = abA >= 0 && abB > abA
+
+    /** 当前是否在用软件解码（设置里的 HDR 兼容模式，或本次会话已回退）。 */
+    val isSoftwareDecodeForced: Boolean
+        get() = forceSoftDecode || settings.hdrCompat.value
+
+    /** 播放页一键切换软解/自动解码（保留进度重开，不等同于重建解码器）。 */
+    fun toggleSoftwareDecode() {
+        if (released) return
+        // 重开媒体仍要 stop() 旧流，主线程偶尔会顿一下；这期间的重复点击会被排队，
+        // 顿完一起涌进来就会连开好几次媒体。短时间内的重复请求直接丢掉。
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastSoftToggleAtMs < 1000L) {
+            Diagnostics.log("Decode", "忽略重复软解切换：距上次 " + (now - lastSoftToggleAtMs) + "ms")
+            return
+        }
+        lastSoftToggleAtMs = now
+        forceSoftDecode = !forceSoftDecode
+        Diagnostics.log("Decode", "用户切换软解 -> forceSoft=" + forceSoftDecode)
+        notice = if (forceSoftDecode) "正在改用软件解码…" else "正在恢复自动解码…"
+        retryResumeMs = currentPosition()
+        val uri = lastOpenUri
+        val source = currentSource
+        mainHandler.postDelayed({
+            if (released) return@postDelayed
+            if (uri != null) openUri(uri, emptyList())
+            else source?.let { start(it, null) }
+        }, 200)
+    }
+
+    /** 截图：PixelCopy 抓画面，失败时用 MediaMetadataRetriever 兜底。 */
+    fun captureScreenshot(onDone: (String) -> Unit) {
+        val pos = currentPosition()
+        Screenshots.capture(appContext, videoLayout, lastOpenUri, pos, title, onDone)
+    }
+
+    /** 音量增强：libVLC 支持 0–200，直通模式下不生效。 */
+    fun applyVolumeBoost() {
+        val percent = settings.volumeBoost.value.coerceIn(0, 200)
+        runCatching {
+            mediaPlayer.volume = percent
+            Diagnostics.log("Vol", "音量增强 = " + percent + "%")
+        }
+    }
+
+    /** A-B 循环三态：设 A → 设 B 生效 → 清除。 */
+    fun cycleAbLoop(): String {
+        val pos = currentPosition()
+        Diagnostics.log("AB", "cycle 触发 pos=" + pos + " abA=" + abA + " abB=" + abB)
+        return when {
+            abA < 0 -> {
+                abA = pos
+                abB = -1L
+                "已设 A 点：" + formatDurationMs(pos) + "，再点一次设 B 点"
+            }
+            abB < 0 -> {
+                if (pos <= abA + 500) {
+                    "B 点必须在 A 点之后"
+                } else {
+                    abB = pos
+                    armAbTicker()
+                    "已启用 A-B 循环：" + formatDurationMs(abA) + " – " + formatDurationMs(abB)
+                }
+            }
+            else -> {
+                clearAbLoop()
+                "已取消 A-B 循环"
+            }
+        }
+    }
+
+    fun clearAbLoop() {
+        if (abA >= 0 || abB >= 0) {
+            Diagnostics.log("AB", "清除 A-B（调用方：" + Thread.currentThread().stackTrace.getOrNull(3)?.methodName + "）")
+        }
+        abA = -1L
+        abB = -1L
+        mainHandler.removeCallbacks(abTicker)
+    }
+
+    private fun enforceAbLoop() {
+        if (!abActive) return
+        val pos = currentPosition()
+        if (pos >= abB) {
+            Diagnostics.log("AB", "到达 B 点 " + pos + "ms，回到 A 点 " + abA + "ms")
+            seekTo(abA)
+        }
+    }
+
+    /** 打开媒体前设置播放列表（同系列），index 为当前条目。 */
+    fun setPlaylist(items: List<PlaylistItem>, index: Int) {
+        playlist = items
+        playlistIndex = if (index in items.indices) index else -1
+    }
+
+    fun clearPlaylist() {
+        playlist = emptyList()
+        playlistIndex = -1
+    }
+
+    /** 播放列表里的第 index 个。 */
+    fun playPlaylistIndex(index: Int) {
+        if (released) return
+        val item = playlist.getOrNull(index) ?: return
+        playlistIndex = index
+        if (item.isSmb) {
+            openNetwork(item.path, item.smbUser, savedPassword, item.subtitles)
+        } else {
+            openUri(Uri.parse(item.path), item.subtitles.map { Uri.parse(it) })
+        }
+    }
+
+    /** 播下一集；没有下一集返回 false。 */
+    fun playNext(): Boolean {
+        if (!hasNext) return false
+        playPlaylistIndex(playlistIndex + 1)
+        return true
+    }
+
+    fun openUri(uri: Uri, subtitles: List<Uri> = emptyList()) {
+        openUriWithSubtitles(uri, subtitles.map { it.toString() })
+    }
+
+    private fun openUriWithSubtitles(uri: Uri, subtitles: List<String>) {
+        lastOpenUri = uri
+        Diagnostics.log("Open", "openUri " + displayNameOf(uri.toString(), uri) + " subs=" + subtitles.size)
+        // 同名自动匹配的排前面，历史手动加载的排后面，start() 里会与记住的列表合并
+        autoMatchedSubtitles = subtitles
+        start(uri.toString(), uri)
+    }
+
+    fun openNetwork(
+        input: String,
+        user: String,
+        password: String,
+        subtitles: List<String> = emptyList(),
+    ) {
+        if (released) return
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return
+        val mrl = encodePath(buildSmbMrl(trimmed, user.trim(), password))
+        // 失败排查用：只记用户名和密码长度，不记密码本身
+        Diagnostics.log(
+            "Open",
+            "openNetwork user=" + user.trim() +
+                " pwdLen=" + password.length +
+                " mrl=" + maskCredential(mrl),
+        )
+        // 注意：这里不覆盖 lastServer，由浏览页记成所在目录，避免下次重连指向文件
+        lastUser = user.trim()
+        // 只记用户名；服务器地址由浏览页按"当前目录"写，避免重连指向具体文件
+        prefs.edit()
+            .putString(KEY_USER, user.trim())
+            .apply()
+        if (rememberPassword) {
+            SecureStore.savePassword(appContext, password)
+            savedPassword = password
+        }
+        autoMatchedSubtitles = subtitles.map { path ->
+            encodePath(buildSmbMrl(path, user.trim(), password))
+        }
+        start(mrl, null)
+    }
+
+    /** 记住密码开关；关掉时立即清除已保存的密码。 */
+    fun setRememberPassword(value: Boolean) {
+        rememberPasswordState = value
+        prefs.edit().putBoolean(KEY_REMEMBER_PASSWORD, value).apply()
+        if (!value) {
+            SecureStore.clearPassword(appContext)
+            savedPassword = ""
+        } else if (savedPassword.isEmpty()) {
+            savedPassword = SecureStore.loadPassword(appContext)
+        }
+    }
+
+    fun clearSavedPassword() {
+        SecureStore.clearPassword(appContext)
+        savedPassword = ""
+    }
+
+    private fun start(source: String, uri: Uri?) {
+        if (released) return
+        val tCall = SystemClock.elapsedRealtime()
+        ensurePlayerConfig()
+        savePosition()
+        persistVideoState()
+        val tStop = SystemClock.elapsedRealtime()
+        mediaPlayer.stop()
+        val stopCost = SystemClock.elapsedRealtime() - tStop
+        if (stopCost >= 200) {
+            Diagnostics.log("Perf", "stop() 阻塞 " + stopCost + "ms（主线程）")
+        }
+        val cfgCost = tStop - tCall
+        if (cfgCost >= 200) {
+            Diagnostics.log("Perf", "ensurePlayerConfig 用了 " + cfgCost + "ms（主线程）")
+        }
+        errorMessage = null
+        currentSource = source
+        hasMedia = true
+        title = displayNameOf(source, uri)
+        subtitleDelayMs = 0L
+        aspectMode = settings.defaultAspect.value
+        pendingSubtitles =
+            if (settings.autoLoadSubtitle.value) autoMatchedSubtitles else emptyList()
+        pendingAudios = emptyList()
+        desiredAudioTrack = null
+        desiredSubtitleTrack = null
+        storedSpeed = -1f
+        externalSubtitleUris.clear()
+        externalAudioUris.clear()
+
+        val stored = if (settings.rememberVideoState.value) videoStates.load(source) else null
+        if (stored != null) {
+            runCatching { AspectMode.valueOf(stored.aspect) }.getOrNull()?.let { aspectMode = it }
+            subtitleDelayMs = stored.subtitleDelayMs
+            storedSpeed = stored.speed
+            if (stored.audioTrackId >= 0) {
+                desiredAudioTrack = stored.audioTrackId to stored.audioTrackName
+            }
+            desiredSubtitleTrack = stored.subtitleTrackId to stored.subtitleTrackName
+            pendingAudios = stored.externalAudios
+            // 同名自动匹配的优先，其后补上上次手动加载的
+            pendingSubtitles = (pendingSubtitles + stored.externalSubtitles).distinct()
+        }
+        pendingResume = prefs.getLong(key(source), 0L)
+        if (retryResumeMs >= 0) {
+            pendingResume = retryResumeMs
+            retryResumeMs = -1
+        }
+        trackPreferenceApplied = false
+        softRetryAttempted = false
+        voutSeen = false
+        stallTicks = 0
+        stallRecoveryCount = 0
+        lastHeartbeatPos = -1L
+        lastSeekTargetMs = -1L
+        clearAbLoop()
+        externalAudioNames.clear()
+        externalSubtitleNames.clear()
+        resumeApplied = pendingResume <= RESUME_THRESHOLD_MS
+
+        Diagnostics.log(
+            "Start",
+            "source=" + maskCredential(source) +
+                " scheme=" + source.substringBefore(':', "?") +
+                " pwdLen=" + passwordLengthIn(source) +
+                " openFd=" + (openFd != null) +
+                " decoder=" + settings.decoderMode.value +
+                " hdrCompat=" + settings.hdrCompat.value +
+                " forceSoft=" + forceSoftDecode +
+                " viewsAttached=" + viewsAttached +
+                " layout=" + (videoLayout?.let { it.width.toString() + "x" + it.height } ?: "null"),
+        )
+        val media = buildMedia(source, uri)
+        mediaPlayer.media = media
+        media.release()
+
+        applyPendingSubtitles()
+        setSpeed(storedSpeedForCurrent())
+        if (subtitleDelayMs != 0L) {
+            mediaPlayer.spuDelay = subtitleDelayMs * 1000L
+        }
+        applyAspect()
+        applyAudioDelay()
+        requestFocus()
+        applyVolumeBoost()
+        playWhenViewReady()
+        mainHandler.postDelayed({
+            if (!released) logTrackSnapshot("打开媒体 2.5s 后")
+        }, 2500)
+    }
+
+    /**
+     * 首帧前必须已经有视频 surface，否则 MediaCodec 硬件解码初始化失败会一直黑屏（音频正常）。
+     * 画面还没就绪时先挂起播放，attachViews 完成后再补播；最多等 600ms，避免布局异常时卡死。
+     */
+    private fun playWhenViewReady() {
+        val layout = videoLayout
+        Diagnostics.log(
+            "Play",
+            "playWhenViewReady viewsAttached=" + viewsAttached +
+                " layout=" + (layout?.let { it.width.toString() + "x" + it.height } ?: "null"),
+        )
+        if (viewsAttached) {
+            pendingPlayAfterAttach = false
+            Diagnostics.log("Play", "画面已就绪，立即 play()")
+            mediaPlayer.play()
+            armVoutWatchdog()
+            return
+        }
+        // layout 为 null 说明 PlayerScreen 还没把 VideoLayout 交进来，同样要等，
+        // 否则 MediaCodec 在没有 surface 的情况下初始化会失败（黑屏有声）。
+        pendingPlayAfterAttach = true
+        Diagnostics.log("Play", "画面未就绪，挂起播放，等 attach")
+        maybeAttachViews()
+        if (layout != null) layout.post { deliverPendingPlay() }
+        mainHandler.postDelayed({ deliverPendingPlay() }, 120)
+        mainHandler.postDelayed({ deliverPendingPlay() }, 400)
+        mainHandler.postDelayed({ deliverPendingPlay(force = true) }, 1500)
+    }
+
+    /**
+     * 黑屏看门狗：开始播放 5 秒后如果还没有任何视频输出（Vout），但媒体确实有视频轨，
+     * 说明硬件解码器初始化成功却出不了画面，自动切软解重试一次。
+     */
+    private fun armVoutWatchdog() {
+        mainHandler.postDelayed({
+            if (released) return@postDelayed
+            if (voutSeen || forceSoftDecode || settings.hdrCompat.value || softRetryAttempted) return@postDelayed
+            val hasVideo = runCatching { mediaPlayer.videoTracks?.isNotEmpty() == true }.getOrDefault(false)
+            if (!hasVideo || !mediaPlayer.isPlaying) return@postDelayed
+            Diagnostics.log("Watchdog", "5 秒内没有 Vout，切软解重试")
+            softRetryAttempted = true
+            forceSoftDecode = true
+            retryResumeMs = currentPosition()
+            notice = "画面没有输出，已改用软件解码重试"
+            val uri = lastOpenUri
+            val source = currentSource
+            mainHandler.postDelayed({
+                if (released) return@postDelayed
+                if (uri != null) openUri(uri, emptyList()) else source?.let { start(it, null) }
+            }, 300)
+        }, 5000)
+    }
+
+    private fun deliverPendingPlay(force: Boolean = false) {
+        if (!pendingPlayAfterAttach) return
+        maybeAttachViews()
+        if (viewsAttached || force) {
+            pendingPlayAfterAttach = false
+            Diagnostics.log("Play", "补播 force=" + force + " viewsAttached=" + viewsAttached)
+            mediaPlayer.play()
+            armVoutWatchdog()
+        }
+    }
+
+    /** 音画同步：负值让音频提前，用来抵消蓝牙耳机（AAC/LDAC）的链路延迟。 */
+    fun setAudioDelay(ms: Int) {
+        settings.audioDelayMs.set(ms.coerceIn(-500, 500))
+        applyAudioDelay()
+    }
+
+    /** 设置页改了开关/数值、或蓝牙设备增删时重新算一次。 */
+    fun reapplyAudioDelay() {
+        applyAudioDelay()
+    }
+
+    private fun isBluetoothOutputActive(): Boolean {
+        val am = audioManager ?: return false
+        val devices = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }
+            .getOrDefault(emptyArray())
+        return devices.any { device ->
+            device.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                (Build.VERSION.SDK_INT >= 31 && (
+                    device.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                        device.type == AudioDeviceInfo.TYPE_BLE_SPEAKER))
+        }
+    }
+
+    private fun effectiveAudioDelayMs(): Int {
+        val configured = settings.audioDelayMs.value
+        if (!settings.audioDelayOnBluetoothOnly.value) return configured
+        return if (isBluetoothOutputActive()) configured else 0
+    }
+
+    private fun applyAudioDelay() {
+        if (released) return
+        bluetoothActive = isBluetoothOutputActive()
+        mediaPlayer.audioDelay = effectiveAudioDelayMs() * 1000L
+    }
+
+    /** content:// 的显示名（MediaStore 里是真实的文件名）。 */
+    private fun displayNameOf(source: String, uri: Uri?): String {
+        val target = uri ?: runCatching { Uri.parse(source) }.getOrNull()
+        if (target != null && target.scheme == "content") {
+            val name = runCatching {
+                appContext.contentResolver.query(
+                    target, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null,
+                )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+            }.getOrNull()
+            if (!name.isNullOrBlank()) return name
+        }
+        return target?.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "视频"
+    }
+
+    /** libVLC 的 addSlave 不接受 content://，先复制到应用缓存再给真实路径。 */
+    private fun subtitlePathFor(uriString: String): String? {
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return null
+        if (uri.scheme != "content") {
+            // 裸路径 libVLC 认不出来，统一成 file://
+            return if (uri.scheme == null) android.net.Uri.fromFile(java.io.File(uriString)).toString() else uriString
+        }
+        return runCatching {
+            val dir = File(appContext.cacheDir, "subs").apply { mkdirs() }
+            val name = displayNameOf(uriString, uri).substringAfterLast('/')
+            val out = File(dir, name)
+            appContext.contentResolver.openInputStream(uri)?.use { input ->
+                out.outputStream().use { input.copyTo(it) }
+            }
+            if (out.length() > 0) android.net.Uri.fromFile(out).toString() else null
+        }.getOrNull()
+    }
+
+    private fun closeOpenFd() {
+        runCatching { openFd?.close() }
+        openFd = null
+    }
+
+    /** 记住当前浏览到的 NAS 目录（同时落盘，重启后仍是目录而不是某个文件）。 */
+    fun rememberServer(url: String) {
+        val trimmed = url.trimEnd('/')
+        if (trimmed.isEmpty()) return
+        lastServer = trimmed
+        prefs.edit().putString(KEY_SERVER, trimmed).apply()
+    }
+
+    private fun buildMedia(source: String, uri: Uri?): Media {
+        val target = uri ?: Uri.parse(source)
+        closeOpenFd()
+        val media = if (target.scheme == "content") {
+            // MediaStore / SAF 的 content:// 只能用 fd 打开
+            val pfd = runCatching { appContext.contentResolver.openFileDescriptor(target, "r") }.getOrNull()
+            openFd = pfd
+            if (pfd != null) Media(libVlc, pfd.fileDescriptor) else Media(libVlc, target)
+        } else {
+            Media(libVlc, target)
+        }
+        media.setHWDecoderEnabled(settings.decoderMode.value == DecoderMode.AUTO, false)
+        if (!source.startsWith("content://") && !source.startsWith("file://")) {
+            media.addOption(":network-caching=${settings.networkCachingMs.value}")
+        }
+        if (source.startsWith("smb://", ignoreCase = true)) {
+            // SMB 单独一份缓存：seek 后要重新填充的量，直接决定"跳转完多久出画面"
+            media.addOption(":smb-caching=${settings.smbCachingMs.value}")
+        }
+        return media
+    }
+
+    /** 从 0 重新播放当前媒体（循环、或用户要求从头播放）。 */
+    fun restartFromBeginning() {
+        if (released) return
+        val source = currentSource ?: return
+        pendingResume = 0L
+        resumeApplied = true
+        mediaPlayer.stop()
+        val media = buildMedia(source, null)
+        mediaPlayer.media = media
+        media.release()
+        applyAspect()
+        applyAudioDelay()
+        requestFocus()
+        mediaPlayer.play()
+    }
+
+    /** 把候选的同名字幕挂上去（只挂第一个为选中，其余作为可切换轨道）。 */
+    private fun applyPendingSubtitles() {
+        val subtitles = pendingSubtitles
+        val audios = pendingAudios
+        pendingSubtitles = emptyList()
+        pendingAudios = emptyList()
+        if (audios.isNotEmpty()) {
+            audios.forEach { path ->
+                runCatching {
+                    mediaPlayer.addSlave(IMedia.Slave.Type.Audio, Uri.parse(path), false)
+                }
+            }
+            externalAudioUris.clear()
+            externalAudioUris.addAll(audios)
+        }
+        if (subtitles.isEmpty()) return
+        val before = mediaPlayer.spuTracks?.map { it.id }?.toSet() ?: emptySet()
+        val resolved = subtitles.mapNotNull { subtitlePathFor(it) }
+        resolved.forEachIndexed { index, path ->
+            val added = runCatching {
+                mediaPlayer.addSlave(
+                    IMedia.Slave.Type.Subtitle,
+                    Uri.parse(path),
+                    index == 0,
+                )
+            }
+        }
+        scheduleExternalMark(
+            isAudio = false,
+            before = before,
+            names = subtitles.map { path -> path.substringAfterLast('/') },
+        )
+    }
+
+    private fun handleEndReached() {
+        clearPosition()
+        val mode = settings.loopMode.value
+        when {
+            mode == LoopMode.SINGLE ->
+                mainHandler.postDelayed({ if (!released) restartFromBeginning() }, 200)
+
+            hasNext ->
+                mainHandler.postDelayed({ if (!released) playNext() }, 300)
+
+            mode == LoopMode.LIST && playlist.isNotEmpty() ->
+                mainHandler.postDelayed({ if (!released) playPlaylistIndex(0) }, 300)
+
+            else -> Unit
+        }
+    }
+
+    private fun applyResumeIfNeeded() {
+        if (resumeApplied) return
+        val resume = pendingResume
+        var attempts = 0
+        val task = object : Runnable {
+            override fun run() {
+                if (released || resumeApplied) return
+                val length = mediaPlayer.length
+                if (length > resume) {
+                    mediaPlayer.time = resume
+                    resumeApplied = true
+                } else if (attempts++ < 20) {
+                    mainHandler.postDelayed(this, 300)
+                } else {
+                    resumeApplied = true
+                }
+            }
+        }
+        mainHandler.postDelayed(task, 300)
+    }
+
+    private fun buildSmbMrl(input: String, user: String, password: String): String {
+        if (user.isEmpty()) return input
+        if (!input.startsWith("smb://", ignoreCase = true)) return input
+        val rest = input.substring("smb://".length)
+        if (rest.contains("@")) return input
+        val auth = Uri.encode(user) + ":" + Uri.encode(password)
+        return "smb://" + auth + "@" + rest
+    }
+
+    /** 把路径中的空格/中文等按 RFC 编码，保留 scheme、authority 与分隔符。 */
+    private fun encodePath(url: String): String {
+        val schemeEnd = url.indexOf("://")
+        if (schemeEnd < 0) return url
+        val pathStart = url.indexOf('/', schemeEnd + 3)
+        if (pathStart < 0) return url
+        val head = url.substring(0, pathStart)
+        val path = url.substring(pathStart)
+        val encoded = path.split('/').joinToString("/") { segment ->
+            if (segment.isEmpty()) segment else Uri.encode(segment)
+        }
+        return head + encoded
+    }
+
+    // ---------- 画面比例 ----------
+
+    fun setAspect(mode: AspectMode) {
+        aspectMode = mode
+        applyAspect()
+    }
+
+    private fun applyAspect() {
+        if (released || videoLayout == null) return
+        val scaleType = when (aspectMode) {
+            AspectMode.FIT -> MediaPlayer.ScaleType.SURFACE_BEST_FIT
+            AspectMode.CROP -> MediaPlayer.ScaleType.SURFACE_FIT_SCREEN
+            AspectMode.STRETCH -> MediaPlayer.ScaleType.SURFACE_FILL
+            AspectMode.RATIO_16_9 -> MediaPlayer.ScaleType.SURFACE_16_9
+            AspectMode.RATIO_4_3 -> MediaPlayer.ScaleType.SURFACE_4_3
+            AspectMode.ORIGINAL -> MediaPlayer.ScaleType.SURFACE_ORIGINAL
+        }
+        // 用 MediaPlayer 的 ScaleType 而不是自己算 aspectRatio 字符串：
+        // libVLC 的 VideoHelper 会在布局变化（旋转/分屏）后按 ScaleType 重新套用，
+        // 直接 setAspectRatio 会被它在 onLayoutChange 里覆盖回 BEST_FIT。
+        mediaPlayer.videoScale = scaleType
+    }
+
+    // ---------- 音轨 / 字幕 ----------
+
+    fun audioTracks(): List<AudioTrackInfo> = audioTracksDetailed()
+
+    fun audioTracksDetailed(): List<AudioTrackInfo> {
+        if (released) return emptyList()
+        val descriptions = mediaPlayer.audioTracks ?: return emptyList()
+        val meta = mediaTrackMap()
+        return descriptions.map { desc ->
+            val track = meta[desc.id]
+            val language = languageLabel(track?.language ?: "")
+            val codec = track?.codec?.uppercase()?.takeIf { it.isNotBlank() } ?: ""
+            val channels = (track as? IMedia.AudioTrack)?.channels ?: 0
+            val detail = listOfNotNull(
+                language.takeIf { it.isNotEmpty() },
+                codec.takeIf { it.isNotEmpty() },
+                if (channels > 0) "${channels}声道" else null,
+            ).joinToString(" · ")
+            AudioTrackInfo(
+                id = desc.id,
+                name = desc.name,
+                detail = detail,
+                isChinese = isChineseTrack(track?.language ?: "", desc.name),
+                external = externalAudioNames.containsKey(desc.id),
+            )
+        }
+    }
+
+    fun currentAudioTrack(): Int = mediaPlayer.audioTrack
+
+    fun setAudioTrack(id: Int) {
+        if (released) return
+        mediaPlayer.audioTrack = id
+    }
+
+    fun subtitleTracks(): List<SubtitleTrackInfo> = subtitleTracksDetailed()
+
+    fun subtitleTracksDetailed(): List<SubtitleTrackInfo> {
+        if (released) return emptyList()
+        val descriptions = mediaPlayer.spuTracks ?: return emptyList()
+        val meta = mediaTrackMap()
+        return descriptions.map { desc ->
+            val track = meta[desc.id]
+            val language = languageLabel(track?.language ?: "")
+            val codec = track?.codec?.uppercase()?.takeIf { it.isNotBlank() } ?: ""
+            val externalName = externalSubtitleNames[desc.id]
+            val detail = listOfNotNull(
+                language.takeIf { it.isNotEmpty() },
+                codec.takeIf { it.isNotEmpty() },
+                externalName?.let { "外挂 · $it" },
+            ).joinToString(" · ")
+            SubtitleTrackInfo(
+                id = desc.id,
+                name = desc.name,
+                detail = detail,
+                isChinese = isChineseTrack(track?.language ?: "", desc.name),
+                external = externalName != null,
+            )
+        }
+    }
+
+    /** 播放信息面板的数据：容器、视频/音频参数、当前轨道与解码方式。 */
+    fun mediaInfo(): List<MediaInfoRow> {
+        if (released) return emptyList()
+        val tracks = runCatching {
+            val media = mediaPlayer.media ?: return@runCatching emptyList()
+            (0 until media.trackCount).mapNotNull { media.getTrack(it) }
+        }.getOrDefault(emptyList())
+
+        val video = tracks.filterIsInstance<IMedia.VideoTrack>().firstOrNull()
+        val audio = tracks.filterIsInstance<IMedia.AudioTrack>().firstOrNull()
+        val rows = mutableListOf<MediaInfoRow>()
+        val source = currentSource.orEmpty()
+
+        val kind = when {
+            source.startsWith("smb://", ignoreCase = true) -> "NAS（SMB）"
+            source.startsWith("content://", ignoreCase = true) -> "本地"
+            else -> "文件"
+        }
+        val name = title.ifBlank { source.substringAfterLast('/') }
+        rows += MediaInfoRow("文件", name)
+        rows += MediaInfoRow("来源", kind)
+        rows += MediaInfoRow(
+            "容器",
+            name.substringAfterLast('.', "").uppercase().ifBlank { "未知" },
+        )
+        rows += MediaInfoRow(
+            "时长",
+            formatDurationMs(mediaPlayer.length) + " · 当前 " + formatDurationMs(mediaPlayer.time),
+        )
+
+        if (video != null) {
+            val fps = if (video.frameRateDen > 0) {
+                video.frameRateNum.toFloat() / video.frameRateDen
+            } else 0f
+            val bitrate = if (video.bitrate > 0) " · ${video.bitrate / 1000} kbps" else ""
+            val fpsText = if (fps > 0f) " · " + String.format("%.3f", fps) + " fps" else ""
+            rows += MediaInfoRow(
+                "视频",
+                video.codec.uppercase() + " · " + video.width + "×" + video.height + fpsText + bitrate,
+            )
+        } else {
+            rows += MediaInfoRow("视频", "无视频轨")
+        }
+
+        if (audio != null) {
+            val bitrate = if (audio.bitrate > 0) " · ${audio.bitrate / 1000} kbps" else ""
+            rows += MediaInfoRow(
+                "音频",
+                audio.codec.uppercase() + " · " + audio.channels + " 声道 · " +
+                    audio.rate + " Hz" + bitrate,
+            )
+        } else {
+            rows += MediaInfoRow("音频", "无音频轨")
+        }
+
+        val current = currentSubtitleTrack()
+        val subtitleText = if (current == -1) {
+            "关闭" + if (externalSubtitleNames.isNotEmpty()) "（外挂 ${externalSubtitleNames.size} 条可选）" else ""
+        } else {
+            subtitleTracksDetailed().firstOrNull { it.id == current }?.let {
+                if (it.external) it.name + "（外挂）" else it.name
+            } ?: "未知"
+        }
+        rows += MediaInfoRow("字幕", subtitleText)
+
+        val decoder = when (settings.decoderMode.value) {
+            DecoderMode.AUTO -> "自动（硬解优先）"
+            DecoderMode.SOFTWARE -> "仅软解"
+        } + if (forceSoftDecode) " · 本次已软解回退" else ""
+        rows += MediaInfoRow("解码", decoder)
+        rows += MediaInfoRow(
+            "音频输出",
+            if (settings.audioPassthrough.value) "直通（S/PDIF）" else "PCM",
+        )
+        rows += MediaInfoRow(
+            "轨道数",
+            "视频 ${tracks.count { it is IMedia.VideoTrack }}" +
+                " · 音频 ${tracks.count { it is IMedia.AudioTrack }}" +
+                " · 字幕 ${(mediaPlayer.spuTracks?.size ?: 1) - 1}",
+        )
+        return rows
+    }
+
+    /** 播放中每 5 秒记一次状态：位置在走但没 Vout 就是"有声无画"。 */
+    private val abTicker = object : Runnable {
+        override fun run() {
+            if (released) return
+            enforceAbLoop()
+            if (abActive) mainHandler.postDelayed(this, 400)
+        }
+    }
+
+    private fun armAbTicker() {
+        mainHandler.removeCallbacks(abTicker)
+        mainHandler.postDelayed(abTicker, 400)
+    }
+
+    /** 心跳：每 5 秒记一次状态，同时做卡死检测（seek 后位置不动）。 */
+    private val heartbeat = object : Runnable {
+        override fun run() {
+            if (released) return
+            if (!mediaPlayer.isPlaying) return
+            val pos = runCatching { mediaPlayer.time }.getOrDefault(0L)
+            val stalled = pos > 0L && pos == lastHeartbeatPos
+            lastHeartbeatPos = pos
+            Diagnostics.log(
+                "Tick",
+                "pos=" + pos + "ms playing=true voutSeen=" + voutSeen +
+                    " stalled=" + stalled +
+                    " videoTracks=" + (runCatching { mediaPlayer.videoTracks?.size ?: 0 }.getOrDefault(0)) +
+                    " audioTracks=" + (runCatching { mediaPlayer.audioTracks?.size ?: 0 }.getOrDefault(0)),
+            )
+            if (stalled) {
+                stallTicks++
+                onStall(pos)
+            } else {
+                stallTicks = 0
+            }
+            mainHandler.postDelayed(this, HEARTBEAT_INTERVAL_MS)
+        }
+    }
+
+    private fun armHeartbeat() {
+        mainHandler.removeCallbacks(heartbeat)
+        mainHandler.postDelayed(heartbeat, HEARTBEAT_INTERVAL_MS)
+    }
+
+    /**
+     * 卡死检测：位置一个心跳周期都没动，说明解码/读取卡住了（拖动进度条后最常见）。
+     * 先等两个心跳（给 SMB 缓冲留时间），还不动就自动重跳，最多两次，再不行提示用户。
+     */
+    private fun onStall(pos: Long) {
+        Diagnostics.log(
+            "Stall",
+            "位置没动 " + pos + "ms（连续 " + stallTicks + " 次心跳）voutSeen=" + voutSeen +
+                " 最近 seek=" + (if (lastSeekTargetMs >= 0) formatDurationMs(lastSeekTargetMs) else "-") +
+                " 距今 " + (SystemClock.elapsedRealtime() - lastSeekAtMs) + "ms" +
+                " 已恢复 " + stallRecoveryCount + " 次",
+        )
+        if (stallTicks < 2) return
+        if (stallRecoveryCount >= 2) {
+            if (errorMessage == null) errorMessage = "画面卡住了：可以试试「改用软解重试」或重新打开视频"
+            if (stallTicks == 2) Diagnostics.captureLogcat("卡死")
+            return
+        }
+        stallRecoveryCount++
+        val target = pos + 2000L
+        notice = "画面卡住了，正在自动重跳"
+        Diagnostics.log("Stall", "自动恢复：重跳到 " + target + "ms")
+        lastHeartbeatPos = -1L
+        stallTicks = 0
+        runCatching { mediaPlayer.time = target }
+    }
+
+    private fun logTrackSnapshot(reason: String) {
+        val rows = runCatching { mediaInfo() }.getOrDefault(emptyList())
+        if (rows.isEmpty()) return
+        Diagnostics.log("Tracks", "---- " + reason + " ----")
+        rows.forEach { row -> Diagnostics.log("Tracks", row.label + " = " + row.value) }
+    }
+
+    private fun formatDurationMs(ms: Long): String {
+        if (ms <= 0L) return "00:00"
+        val totalSec = ms / 1000
+        val h = totalSec / 3600
+        val m = (totalSec % 3600) / 60
+        val sec = totalSec % 60
+        return if (h > 0) String.format("%d:%02d:%02d", h, m, sec)
+        else String.format("%02d:%02d", m, sec)
+    }
+
+    /** 媒体自带的轨道元数据（id → Track），只在解析完成后可用。 */
+    private fun mediaTrackMap(): Map<Int, IMedia.Track> {
+        val media = mediaPlayer.media ?: return emptyMap()
+        return runCatching {
+            val count = media.trackCount
+            (0 until count).mapNotNull { index -> media.getTrack(index) }
+                .associateBy { it.id }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun languageLabel(language: String): String {
+        val value = language.lowercase()
+        return when {
+            value.startsWith("zh") || value.startsWith("chi") || value.startsWith("zho") -> "中文"
+            value.startsWith("en") || value.startsWith("eng") -> "英语"
+            value.startsWith("ja") || value.startsWith("jpn") -> "日语"
+            value.startsWith("ko") || value.startsWith("kor") -> "韩语"
+            value == "und" || value.isBlank() -> ""
+            else -> language
+        }
+    }
+
+    private fun isChineseTrack(language: String, description: String): Boolean {
+        val value = language.lowercase()
+        if (value.startsWith("zh") || value.startsWith("chi") || value.startsWith("zho")) return true
+        val text = description.lowercase()
+        return listOf("中文", "简体", "繁体", "国语", "粤语", "chinese", "简中", "繁中").any { text.contains(it) }
+    }
+
+    /** 打开视频后按语言偏好选一次轨道；用户之后手动切的不受影响。 */
+    private fun applyTrackPreferences(attempt: Int = 0) {
+        if (released || trackPreferenceApplied) return
+        val audioReady = audioTracksDetailed().isNotEmpty()
+        if (!audioReady && attempt < 4) {
+            // 轨道表可能比 Playing 事件晚一点才就绪，最多再等 2.8 秒
+            mainHandler.postDelayed({ applyTrackPreferences(attempt + 1) }, 700)
+            return
+        }
+        trackPreferenceApplied = true
+
+        val storedAudio = desiredAudioTrack
+        if (storedAudio != null) {
+            val tracks = audioTracksDetailed()
+            val match = tracks.firstOrNull { it.id == storedAudio.first }
+                ?: tracks.firstOrNull { it.name == storedAudio.second }
+            if (match != null && match.id != currentAudioTrack()) setAudioTrack(match.id)
+        } else if (settings.preferChineseAudio.value) {
+            val chinese = audioTracksDetailed().firstOrNull { it.isChinese && !it.external }
+            if (chinese != null && chinese.id != currentAudioTrack()) setAudioTrack(chinese.id)
+        }
+
+        val subtitles = subtitleTracksDetailed()
+        // 自动加载/手动加载的外挂字幕优先，不再按偏好覆盖
+        val externalSelected = subtitles.any { it.external && it.id == currentSubtitleTrack() }
+
+        val storedSubtitle = desiredSubtitleTrack
+        if (storedSubtitle != null && !externalSelected) {
+            if (storedSubtitle.first == -1) {
+                if (currentSubtitleTrack() != -1) setSubtitleTrack(-1)
+                return
+            }
+            val match = subtitles.firstOrNull { it.id == storedSubtitle.first }
+                ?: subtitles.firstOrNull { it.name == storedSubtitle.second }
+            if (match != null && match.id != currentSubtitleTrack()) setSubtitleTrack(match.id)
+            return
+        }
+        if (externalSelected) return
+
+        when (settings.subtitlePreference.value) {
+            SubtitlePreference.OFF -> if (currentSubtitleTrack() != -1) setSubtitleTrack(-1)
+            SubtitlePreference.CHINESE -> {
+                val chinese = subtitles.firstOrNull { it.isChinese }
+                if (chinese != null) {
+                    if (chinese.id != currentSubtitleTrack()) setSubtitleTrack(chinese.id)
+                } else if (subtitles.isEmpty() && currentSubtitleTrack() != -1) {
+                    setSubtitleTrack(-1)
+                }
+            }
+            SubtitlePreference.FIRST -> subtitles.firstOrNull()?.let {
+                if (it.id != currentSubtitleTrack()) setSubtitleTrack(it.id)
+            }
+        }
+    }
+
+    fun currentSubtitleTrack(): Int = mediaPlayer.spuTrack
+
+    fun setSubtitleTrack(id: Int) {
+        if (released) return
+        mediaPlayer.spuTrack = id
+    }
+
+    /** 挂一个外挂音轨并立即切过去；失败返回 false。 */
+    fun addExternalAudio(uri: Uri): Boolean {
+        if (released) return false
+        val before = mediaPlayer.audioTracks?.map { it.id }?.toSet() ?: emptySet()
+        val ok = runCatching {
+            mediaPlayer.addSlave(IMedia.Slave.Type.Audio, uri, true)
+        }.getOrDefault(false)
+        if (!ok) {
+            errorMessage = "外挂音轨加载失败（格式不支持或文件无法读取）"
+            return false
+        }
+        if (!externalAudioUris.contains(uri.toString())) externalAudioUris.add(uri.toString())
+        scheduleExternalMark(isAudio = true, before = before, names = listOf(fileNameOf(uri)))
+        return true
+    }
+
+    private fun fileNameOf(uri: Uri): String =
+        runCatching { uri.lastPathSegment?.substringAfterLast('/') }.getOrNull() ?: "外挂文件"
+
+    /** 加了外挂轨道后 AS 是异步出现的，延迟一点比对 id 差值来打"外挂"标记。 */
+    private fun scheduleExternalMark(isAudio: Boolean, before: Set<Int>, names: List<String>) {
+        mainHandler.postDelayed({
+            if (released) return@postDelayed
+            val after = (if (isAudio) mediaPlayer.audioTracks else mediaPlayer.spuTracks)
+                ?.map { it.id }?.toSet() ?: return@postDelayed
+            val newIds = (after - before).sorted()
+            val target = if (isAudio) externalAudioNames else externalSubtitleNames
+            newIds.forEachIndexed { index, id ->
+                target[id] = names.getOrElse(index) { names.firstOrNull() ?: "外挂文件" }
+            }
+        }, 500)
+    }
+
+    /** 返回是否成功挂上外挂字幕。 */
+    fun addExternalSubtitle(uri: Uri): Boolean {
+        if (released) return false
+        val before = mediaPlayer.spuTracks?.map { it.id }?.toSet() ?: emptySet()
+        val realPath = subtitlePathFor(uri.toString())
+        val ok = runCatching {
+            mediaPlayer.addSlave(IMedia.Slave.Type.Subtitle, Uri.parse(realPath ?: uri.toString()), true)
+        }.getOrDefault(false)
+        if (!ok) errorMessage = "外挂字幕加载失败（可尝试换一个文件格式，如 .srt/.ass）"
+        if (ok) {
+            if (!externalSubtitleUris.contains(uri.toString())) externalSubtitleUris.add(uri.toString())
+            scheduleExternalMark(isAudio = false, before = before, names = listOf(fileNameOf(uri)))
+        }
+        return ok
+    }
+
+    fun changeSubtitleDelay(deltaMs: Long) {
+        if (released) return
+        subtitleDelayMs += deltaMs
+        mediaPlayer.spuDelay = subtitleDelayMs * 1000L
+    }
+
+    fun resetSubtitleDelay() {
+        if (released) return
+        subtitleDelayMs = 0L
+        mediaPlayer.spuDelay = 0L
+    }
+
+    // ---------- 播放控制 ----------
+
+    fun setSpeed(value: Float) {
+        if (released) return
+        val clamped = value.coerceIn(0.25f, 4f)
+        speedState = clamped
+        mediaPlayer.rate = clamped
+    }
+
+    fun currentPosition(): Long = if (released) 0L else mediaPlayer.time.coerceAtLeast(0L)
+
+    fun duration(): Long = if (released) 0L else mediaPlayer.length.coerceAtLeast(0L)
+
+    fun isPlaying(): Boolean = !released && mediaPlayer.isPlaying
+
+    fun isReleased(): Boolean = released
+
+    /** 恢复播放（拿焦点后 play）。 */
+    fun play() {
+        if (released) return
+        requestFocus()
+        mediaPlayer.play()
+    }
+
+    fun playPause() {
+        if (released) return
+        if (mediaPlayer.isPlaying) pause() else play()
+    }
+
+    fun seekTo(ms: Long) {
+        if (released) return
+        val target = ms.coerceIn(0L, duration().let { if (it > 0) it else Long.MAX_VALUE })
+        val from = currentPosition()
+        Diagnostics.log(
+            "Seek",
+            "跳到 " + formatDurationMs(target) + "（原 " + formatDurationMs(from) + "）pos=" + target,
+        )
+        lastSeekTargetMs = target
+        lastSeekAtMs = SystemClock.elapsedRealtime()
+        lastHeartbeatPos = -1L
+        stallTicks = 0
+        runCatching { mediaPlayer.time = target }
+    }
+
+    fun savePosition() {
+        if (released) return
+        val source = currentSource ?: return
+        val position = currentPosition()
+        if (position <= POSITION_MIN_VALID_MS) return
+        val key = key(source)
+        val length = duration()
+        if (length > 0 && position > length - POSITION_NEAR_END_MS) {
+            prefs.edit().remove(key).apply()
+        } else {
+            prefs.edit().putLong(key, position).apply()
+        }
+    }
+
+    /** 把当前播放设置写进 VideoStateStore（换片/暂停/退出时调用）。 */
+    fun persistVideoState() {
+        if (released || !settings.rememberVideoState.value) return
+        val source = currentSource ?: return
+        if (!hasMedia) return
+        val audioName = audioTracksDetailed().firstOrNull { it.id == currentAudioTrack() }?.name ?: ""
+        val subtitleName =
+            subtitleTracksDetailed().firstOrNull { it.id == currentSubtitleTrack() }?.name ?: ""
+        videoStates.save(
+            source,
+            VideoState(
+                speed = speed,
+                aspect = aspectMode.name,
+                subtitleDelayMs = subtitleDelayMs,
+                audioTrackId = currentAudioTrack(),
+                audioTrackName = audioName,
+                subtitleTrackId = currentSubtitleTrack(),
+                subtitleTrackName = subtitleName,
+                externalSubtitles = externalSubtitleUris.toList(),
+                externalAudios = externalAudioUris.toList(),
+            ),
+        )
+    }
+
+    private fun clearPosition() {
+        val source = currentSource ?: return
+        prefs.edit().remove(key(source)).apply()
+        resumeApplied = true
+        pendingResume = 0L
+    }
+
+    /** 用户主动暂停：存进度并放弃音频焦点。 */
+    fun pause() {
+        if (released) return
+        mediaPlayer.pause()
+        savePosition()
+        persistVideoState()
+        abandonFocus()
+    }
+
+    fun release() {
+        if (released) return
+        savePosition()
+        persistVideoState()
+        closeOpenFd()
+        released = true
+        abandonFocus()
+        runCatching { audioManager?.unregisterAudioDeviceCallback(deviceCallback) }
+        runCatching { appContext.unregisterReceiver(noisyReceiver) }
+        runCatching { mediaPlayer.stop() }
+        runCatching { mediaPlayer.detachViews() }
+        videoLayout = null
+        runCatching { mediaPlayer.setEventListener(null) }
+        runCatching { mediaPlayer.release() }
+        runCatching { libVlc.release() }
+    }
+
+    /** 把 MRL 里的密码换成 ***，日志才能直接外发。 */
+    private fun maskCredential(text: String): String =
+        text.replace(Regex("(://[^:/@]*:)([^@/]*)(@)"), "$1***$3")
+
+    /** MRL 里密码段的长度：只用来判断"这次到底带没带密码"。 */
+    private fun passwordLengthIn(text: String): Int =
+        Regex("://[^:/@]*:([^@/]*)@").find(text)?.groupValues?.get(1)?.length ?: 0
+
+    private fun key(source: String): String = "pos_" + source.hashCode()
+
+    private companion object {
+        const val KEY_SERVER = "last_server"
+        const val KEY_USER = "last_user"
+        const val KEY_REMEMBER_PASSWORD = "remember_password"
+        const val RESUME_THRESHOLD_MS = 5_000L
+        const val POSITION_MIN_VALID_MS = 3_000L
+        const val POSITION_NEAR_END_MS = 30_000L
+        const val HEARTBEAT_INTERVAL_MS = 5_000L
+    }
+}

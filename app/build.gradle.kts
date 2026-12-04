@@ -1,0 +1,98 @@
+import java.util.Properties
+
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+android {
+    namespace = "com.mxlike.player"
+    compileSdk = 35
+    buildToolsVersion = "35.0.0"
+
+    defaultConfig {
+        applicationId = "com.mxlike.player"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 52
+        versionName = "0.9.23"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    // 固定签名：本地有 keystore/benbenyu.jks + keystore.properties 时用它，保证版本能覆盖升级。
+    // 这两个文件不进仓库（见 .gitignore）；没有它们时自动退回 Android 默认 debug 签名，
+    // 所以 CI 和别的机器也能直接 assembleDebug。
+    val keystoreFile = rootProject.file("keystore/benbenyu.jks")
+    val keystoreProps = Properties().apply {
+        val f = rootProject.file("keystore.properties")
+        if (f.exists()) f.inputStream().use { load(it) }
+    }
+    val hasStableKey = keystoreFile.exists()
+
+    signingConfigs {
+        if (hasStableKey) {
+            create("stable") {
+                storeFile = keystoreFile
+                storePassword = keystoreProps.getProperty("storePassword", "")
+                keyAlias = keystoreProps.getProperty("keyAlias", "benbenyu")
+                keyPassword = keystoreProps.getProperty("keyPassword", "")
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            if (hasStableKey) signingConfig = signingConfigs.getByName("stable")
+        }
+        release {
+            isMinifyEnabled = false
+            if (hasStableKey) signingConfig = signingConfigs.getByName("stable")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    buildFeatures {
+        buildConfig = true
+        compose = true
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
+    lint {
+        // ComponentActivity 不依赖 Fragment，这条检查对本工程是误报
+        disable += "InvalidFragmentVersionForActivityResult"
+        abortOnError = true
+    }
+}
+
+dependencies {
+    implementation(platform("androidx.compose:compose-bom:2024.10.01"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.media:media:1.7.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+
+    implementation("org.videolan.android:libvlc-all:3.6.2")
+
+    implementation("eu.agno3.jcifs:jcifs-ng:2.1.10")
+    implementation("org.slf4j:slf4j-nop:1.7.36")
+}
