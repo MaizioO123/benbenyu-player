@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>笨笨鱼player — Android 视频播放器</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: #0b0e12;
+    color: #e3e8ef;
+    line-height: 1.6;
+  }
+  header {
+    padding: 56px 24px 32px;
+    text-align: center;
+    background: radial-gradient(900px 320px at 50% -60px, #1c2b3a 0%, #0b0e12 70%);
+  }
+  h1 { margin: 0 0 8px; font-size: 34px; letter-spacing: 1px; }
+  .sub { color: #8e99a6; margin: 0 0 22px; font-size: 15px; }
+  .badges { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+  .badge {
+    font-size: 12px; padding: 4px 10px; border-radius: 999px;
+    border: 1px solid #2a3644; color: #9fb2c6; background: #121821;
+  }
+  .btn {
+    display: inline-block; margin: 22px 6px 0; padding: 12px 22px;
+    border-radius: 10px; text-decoration: none; font-weight: 600; font-size: 15px;
+    background: #29b6f6; color: #06131c;
+  }
+  .btn.ghost { background: transparent; color: #29b6f6; border: 1px solid #29b6f6; }
+  main { max-width: 1060px; margin: 0 auto; padding: 8px 24px 64px; }
+  h2 { margin: 40px 0 14px; font-size: 20px; color: #cfd9e4; }
+  .shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+  .shot {
+    background: #10161e; border: 1px solid #1d2836; border-radius: 14px;
+    padding: 10px; text-align: center;
+  }
+  .shot img { width: 100%; border-radius: 9px; display: block; }
+  .shot span { display: block; margin-top: 8px; font-size: 12px; color: #7d8b9a; }
+  ul.features { padding-left: 20px; }
+  ul.features li { margin: 4px 0; color: #c2ccd8; }
+  code { background: #121821; border: 1px solid #1d2836; border-radius: 6px; padding: 1px 6px; font-size: 13px; }
+  footer { text-align: center; color: #5f6b78; font-size: 12px; padding: 28px 24px 48px; border-top: 1px solid #141c26; }
+  a { color: #29b6f6; }
+</style>
+</head>
+<body>
+<header>
+  <h1>笨笨鱼player</h1>
+  <p class="sub">自托管的 Android 视频播放器 · libVLC 3.6.2 + Jetpack Compose</p>
+  <div class="badges">
+    <span class="badge">本地 / SAF / NAS(SMB)</span>
+    <span class="badge">外挂字幕 · ASS 特效</span>
+    <span class="badge">亮度 / 音量 / 进度手势</span>
+    <span class="badge">A-B 循环 · 倍速 · 截图</span>
+    <span class="badge">MIT</span>
+  </div>
+  <a class="btn" href="https://github.com/MaizioO123/benbenyu-player/releases/latest">下载 APK</a>
+  <a class="btn ghost" href="https://github.com/MaizioO123/benbenyu-player">查看源码</a>
+</header>
+
+<main>
+  <h2>截图</h2>
+  <div class="shots">
+    <div class="shot"><img src="images/home.jpg" alt="本地视频列表"><span>本地视频 / 文件夹 / NAS</span></div>
+    <div class="shot"><img src="images/player.jpg" alt="播放页"><span>播放页与手势控制条</span></div>
+    <div class="shot"><img src="images/settings.jpg" alt="设置页"><span>设置：HDR 兼容、记住亮度、解码、缓存</span></div>
+  </div>
+
+  <h2>它解决什么</h2>
+  <ul class="features">
+    <li>大平板上 MX Player 1.93 横屏会塌成竖条，这个不会：平板始终跟随重力</li>
+    <li>NAS 上 4K/HEVC 10bit、DTS/AC3 直接播，不转码、不下载到本地</li>
+    <li>同名外挂字幕自动挂载；字幕字号、颜色、描边、提前/延后都能调</li>
+    <li>亮度调一次记全局，退出播放页还给系统；每部片子的倍速、比例、音轨、字幕轨单独记</li>
+    <li>切后台、拉系统文件选择器回来都不黑屏（surface 重建后自动重挂）</li>
+  </ul>
+
+  <h2>编译</h2>
+  <p>需要 JDK 17 与 Android SDK 35：</p>
+  <p><code>./gradlew :app:assembleDebug</code></p>
+  <p style="color:#7d8b9a;font-size:13px">签名密钥不在仓库里；没有 <code>keystore.properties</code> 时自动用默认 debug 签名。</p>
+</main>
+
+<footer>
+  个人项目 · MIT License · <a href="https://github.com/MaizioO123/benbenyu-player">MaizioO123/benbenyu-player</a>
+</footer>
+</body>
+</html>
