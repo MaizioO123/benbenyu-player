@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,11 +48,38 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
+/** 设置的一级分类。顺序就是顶层列表的顺序：常用的放前面，手势和诊断放后面。 */
+private enum class SettingsSection(val title: String, val desc: String) {
+    PLAYBACK("播放", "续播、循环、控制条、后台播放"),
+    VIDEO("画面", "默认比例、屏幕方向、亮度"),
+    AUDIO("音频", "音量增强、直通、音画同步"),
+    SUBTITLE("字幕", "默认字幕、字号、颜色、自动加载"),
+    COVER("封面与缓存", "NAS 封面、封面缓存、不显示封面的目录"),
+    DECODE("解码与网络", "解码方式、缓存"),
+    BROWSE("浏览", "隐藏项、播放历史"),
+    GESTURE("手势", "横滑、双击、长按"),
+    ABOUT("诊断与关于", "诊断日志、版本"),
+}
+
+private val SETTINGS_SECTIONS = listOf(
+    SettingsSection.PLAYBACK,
+    SettingsSection.VIDEO,
+    SettingsSection.AUDIO,
+    SettingsSection.SUBTITLE,
+    SettingsSection.COVER,
+    SettingsSection.DECODE,
+    SettingsSection.BROWSE,
+    SettingsSection.GESTURE,
+    SettingsSection.ABOUT,
+)
+
 @Composable
 fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    BackHandler { onBack() }
+    // null = 顶层分类列表；否则显示该分类的细则页
+    var section by remember { mutableStateOf<SettingsSection?>(null) }
     var confirmClearHistory by remember { mutableStateOf(false) }
+    BackHandler { if (section != null) section = null else onBack() }
 
     Column(
         modifier = Modifier
@@ -69,14 +97,19 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
                 .padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(onClick = { if (section != null) section = null else onBack() }) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
             }
-            Text("设置", fontSize = 20.sp, fontWeight = FontWeight.Medium)
+            Text(section?.title ?: "设置", fontSize = 20.sp, fontWeight = FontWeight.Medium)
         }
 
         LazyColumn(modifier = Modifier.fillMaxSize()) {
-            item { SectionHeader("手势") }
+            if (section == null) {
+                SETTINGS_SECTIONS.forEach { s ->
+                    item { CategoryRow(s.title, s.desc) { section = s } }
+                }
+            }
+            if (section == SettingsSection.GESTURE) {
             item {
                 ChoiceRow(
                     title = "横滑一整屏",
@@ -113,7 +146,8 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
                 )
             }
 
-            item { SectionHeader("播放") }
+            }
+            if (section == SettingsSection.PLAYBACK) {
             item {
                 SwitchRow(
                     title = "回到前台自动续播",
@@ -212,7 +246,8 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
                 )
             }
 
-            item { SectionHeader("画面") }
+            }
+            if (section == SettingsSection.VIDEO) {
             item {
                 ChoiceRow(
                     title = "默认比例",
@@ -239,6 +274,8 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                 )
             }
+            }
+            if (section == SettingsSection.COVER) {
             item {
                 SwitchRow(
                     title = "NAS 视频封面",
@@ -364,6 +401,8 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
                     )
                 }
             }
+            }
+            if (section == SettingsSection.VIDEO) {
             item {
                 SwitchRow(
                     title = "记住亮度",
@@ -401,7 +440,8 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
                 }
             }
 
-            item { SectionHeader("解码与网络") }
+            }
+            if (section == SettingsSection.DECODE) {
             item {
                 ChoiceRow(
                     title = "解码方式",
@@ -430,7 +470,8 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
                 )
             }
 
-            item { SectionHeader("音频") }
+            }
+            if (section == SettingsSection.AUDIO) {
             item {
                 SwitchRow(
                     title = "音频直通（S/PDIF）",
@@ -518,7 +559,8 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
                 )
             }
 
-            item { SectionHeader("字幕") }
+            }
+            if (section == SettingsSection.SUBTITLE) {
             item {
                 ChoiceRow(
                     title = "默认字幕",
@@ -572,7 +614,8 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
                 )
             }
 
-            item { SectionHeader("浏览") }
+            }
+            if (section == SettingsSection.BROWSE) {
             item {
                 SwitchRow(
                     title = "显示隐藏项",
@@ -582,6 +625,8 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
                 )
             }
 
+            }
+            if (section == SettingsSection.ABOUT) {
             item {
                 Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
                     TextButton(
@@ -606,6 +651,7 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
                     modifier = Modifier.padding(24.dp),
                 )
             }
+            }
         }
     }
 
@@ -627,15 +673,32 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
     }
 }
 
+/** 顶层列表里的一行分类：标题 + 一句说明 + 右箭头。 */
 @Composable
-private fun SectionHeader(title: String) {
-    Text(
-        text = title,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.Medium,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 20.dp, top = 18.dp, bottom = 6.dp),
-    )
+private fun CategoryRow(title: String, desc: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, fontSize = 16.sp)
+            Text(
+                text = desc,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+        Text(
+            text = "›",
+            fontSize = 22.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 8.dp),
+        )
+    }
 }
 
 @Composable
@@ -685,6 +748,14 @@ private fun <T> ChoiceRow(
                     selected = option == selected,
                     onClick = { onSelect(option) },
                     label = { Text(label(option), fontSize = 12.sp) },
+                    // 选中态：比主色 #29B6F6 略深的蓝 + 浅色字。整块填充时纯主色偏刺眼，
+                    // 压一档亮度后和深色背景、右侧开关都更协调。
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                        labelColor = MaterialTheme.colorScheme.onSurface,
+                        selectedContainerColor = Color(0xFF1E93CC),
+                        selectedLabelColor = Color(0xFFF2FAFF),
+                    ),
                 )
             }
         }

@@ -8,7 +8,7 @@
 
 支持 **arm64-v8a**（手机/平板）与 **x86_64**（模拟器、WSA 等）两种 ABI，Release 里提供两个独立安装包。
 
-当前版本 **v0.9.34**：已能编译出可安装的 APK（`./gradlew :app:assembleDebug`）；NAS 浏览、播放、封面（含文件夹封面）均已在真机/模拟器实测通过。
+当前版本 **v0.9.35**：已能编译出可安装的 APK（`./gradlew :app:assembleDebug`）；NAS 浏览、播放、封面（含文件夹封面）均已在真机/模拟器实测通过。
 
 ## 截图
 
@@ -101,7 +101,7 @@ JDK 17 + Android SDK Platform 35 + build-tools 35.0.0。Gradle 由 wrapper 提�
 
 ## 状态
 
-当前 **v0.9.34**，逐版改动见 [CHANGELOG.md](CHANGELOG.md)。已完成的功能见上面「功能」一节，这里只列**还没做的**：
+当前 **v0.9.35**，逐版改动见 [CHANGELOG.md](CHANGELOG.md)。已完成的功能见上面「功能」一节，这里只列**还没做的**：
 
 - 双指缩放 / 平移（画面放大，MX 那种手势）
 - 锁屏儿童锁

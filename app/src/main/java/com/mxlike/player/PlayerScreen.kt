@@ -97,10 +97,31 @@ import kotlin.math.roundToInt
 
 @Composable
 fun MxTheme(content: @Composable () -> Unit) {
+    // 蓝色主色 + 蓝色容器：不写这些的话，选中态（FilterChip / 开关）会退回 Material3
+    // 默认的紫灰调色板（secondaryContainer = #4A4458），跟蓝色主色混搭很怪异。
     val scheme = darkColorScheme(
         primary = Color(0xFF29B6F6),
+        onPrimary = Color(0xFF00232E),
+        primaryContainer = Color(0xFF0E3A4C),
+        onPrimaryContainer = Color(0xFFB9E4F7),
+        inversePrimary = Color(0xFF00668A),
+        secondary = Color(0xFF29B6F6),
+        onSecondary = Color(0xFF00232E),
+        secondaryContainer = Color(0xFF0E3A4C),
+        onSecondaryContainer = Color(0xFFB9E4F7),
+        tertiary = Color(0xFF29B6F6),
+        onTertiary = Color(0xFF00232E),
         background = Color.Black,
+        onBackground = Color(0xFFE3E8EF),
         surface = Color(0xFF111111),
+        onSurface = Color(0xFFE3E8EF),
+        surfaceVariant = Color(0xFF1A1F24),
+        onSurfaceVariant = Color(0xFF9AA5B1),
+        surfaceTint = Color(0xFF29B6F6),
+        outline = Color(0xFF3A4147),
+        outlineVariant = Color(0xFF262B31),
+        error = Color(0xFFFF6B6B),
+        onError = Color(0xFF2A0000),
     )
     MaterialTheme(colorScheme = scheme) {
         // 没有 Surface 时 LocalContentColor 默认是黑色，黑底上文字/图标会"消失"
