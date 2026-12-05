@@ -84,6 +84,9 @@ class AppSettings(context: Context) {
      */
     val coverBlocklist = StringSetting(prefs, "cover_blocklist", "")
 
+    /** 上面的规则要不要连子目录一起屏蔽；默认只作用命中的那一层。 */
+    val coverBlockSubdirs = BoolSetting(prefs, "cover_block_subdirs", false)
+
     /** 记住亮度：手势调过之后，后面的视频沿用同一个亮度（MX 的行为）。 */
     val rememberBrightness = BoolSetting(prefs, "remember_brightness", true)
 
@@ -159,6 +162,53 @@ class IntSetting(
         if (state.intValue == value) return
         state.intValue = value
         prefs.edit().putInt(key, value).apply()
+    }
+}
+
+/**
+ * 「不显示封面的目录」的匹配逻辑——界面和取帧队列共用这一份，避免两边判断不一致。
+ *
+ * - 默认（仅当前层级）：只看条目**自己的名字**，或路径正好以规则结尾（用来指向某一层，
+ *   比如 `sth/1`）。这样屏蔽了 `EVA` 只影响 EVA 这张卡片，进去之后的子目录照常出图。
+ * - 打开「包含子目录」：整条路径包含规则就算，命中目录下的所有内容都不取图。
+ */
+object CoverBlock {
+    fun isBlocked(entry: Entry, rules: List<String>, includeSubdirs: Boolean): Boolean {
+        if (rules.isEmpty()) return false
+        val name = entry.name.lowercase()
+        val path = entry.path.trimEnd('/').lowercase()
+        return rules.any { rule ->
+            if (includeSubdirs) {
+                path.contains(rule)
+            } else {
+                // 只看这一层：名字命中，或路径正好以规则结尾（`sth/1` 这种指向某一层的写法）
+                matchesToken(name, rule) || endsWithToken(path, rule)
+            }
+        }
+    }
+
+    /**
+     * 词的匹配：中文规则直接按「包含」算（`私人` 要能命中 `私人收藏`）；
+     * 纯英文/数字规则要求前后不是字母数字——否则 `eva` 会把 `Evangelion` 也屏蔽掉。
+     */
+    private fun matchesToken(hay: String, rule: String): Boolean {
+        if (hay == rule) return true
+        if (rule.any { it.code > 0x2E80 }) return hay.contains(rule)
+        var i = hay.indexOf(rule)
+        while (i >= 0) {
+            val beforeOk = i == 0 || !hay[i - 1].isLetterOrDigit()
+            val end = i + rule.length
+            val afterOk = end >= hay.length || !hay[end].isLetterOrDigit()
+            if (beforeOk && afterOk) return true
+            i = hay.indexOf(rule, i + 1)
+        }
+        return false
+    }
+
+    private fun endsWithToken(hay: String, rule: String): Boolean {
+        if (!hay.endsWith(rule)) return false
+        val start = hay.length - rule.length
+        return start == 0 || !hay[start - 1].isLetterOrDigit() || hay[start - 1] == '/'
     }
 }
 
