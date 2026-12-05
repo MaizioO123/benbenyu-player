@@ -70,7 +70,8 @@ $env:TEMP = "$ws\build-temp"; $env:TMP = "$ws\build-temp"
 & "$ws\build-env\sdk\build-tools\35.0.0\apksigner.bat" verify --print-certs <apk>
 ```
 
-把产物复制成两份：`mxlike-handoff\dist\benbenyu-vX.Y.Z-arm64.apk` 和
+两个 ABI 各出一个包（`app:assembleArm64Debug` / `app:assembleX86Debug`）：
+`mxlike-handoff\dist\benbenyu-vX.Y.Z-arm64.apk` 与 `...-x86_64.apk`，再各复制一份到
 `default-workspace\deliverables\` 下同名副本；旧包移进 `dist\archive\`。
 
 ---
