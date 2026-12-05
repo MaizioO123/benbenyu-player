@@ -739,22 +739,29 @@ fun PlayerScreen(
         if (showNetDialog) {
             AlertDialog(
                 onDismissRequest = { showNetDialog = false },
-                title = { Text("网络串流（SMB）") },
+                title = { Text("网络播放") },
                 text = {
                     Column {
                         OutlinedTextField(
                             value = netUrl,
                             onValueChange = { netUrl = it },
                             label = { Text("地址") },
-                            placeholder = { Text("smb://192.168.1.10/share/movie.mkv") },
+                            placeholder = { Text("http://192.168.1.10:8080/movie.mkv") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            "支持 smb:// · http(s):// · .m3u8 · rtsp:// · ftp:// · sftp:// · mms://\n" +
+                                "填视频或直播流的完整地址即可，这里不做目录浏览",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp),
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedTextField(
                             value = netUser,
                             onValueChange = { netUser = it },
-                            label = { Text("用户名（可留空）") },
+                            label = { Text("用户名（SMB/HTTP 认证用，可留空）") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -762,7 +769,7 @@ fun PlayerScreen(
                         OutlinedTextField(
                             value = netPass,
                             onValueChange = { netPass = it },
-                            label = { Text("密码（开启记住密码则加密保存）") },
+                            label = { Text("密码（SMB 会加密记住；HTTP 只用于本次）") },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
                             modifier = Modifier.fillMaxWidth(),

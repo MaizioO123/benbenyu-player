@@ -66,7 +66,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
+import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material3.Text
+import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -133,6 +135,10 @@ fun BrowserScreen(
     var tab by remember { mutableIntStateOf(0) }
     var showSettings by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
+    var showNetDialog by remember { mutableStateOf(false) }
+    var netUrl by remember { mutableStateOf("") }
+    var netUser by remember { mutableStateOf("") }
+    var netPass by remember { mutableStateOf("") }
     var confirmClearRecent by remember { mutableStateOf(false) }
     val recent = remember { RecentStore(context) }
     val folderPrefs = remember { FolderPrefs(context) }
@@ -324,6 +330,62 @@ fun BrowserScreen(
         }
     }
 
+    // 网络播放：只填地址（不做目录浏览）。SMB 也能在这里填，等价于直接播一个路径。
+    if (showNetDialog) {
+        AlertDialog(
+            onDismissRequest = { showNetDialog = false },
+            title = { Text("网络播放") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = netUrl,
+                        onValueChange = { netUrl = it },
+                        label = { Text("地址") },
+                        placeholder = { Text("http://192.168.1.10:8080/movie.mkv") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        "支持 smb:// · http(s):// · .m3u8 · rtsp:// · ftp:// · sftp:// · mms://\n" +
+                            "填视频或直播流的完整地址即可；用户名密码只在 SMB/HTTP 认证时有用",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = netUser,
+                        onValueChange = { netUser = it },
+                        label = { Text("用户名（可留空）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = netPass,
+                        onValueChange = { netPass = it },
+                        label = { Text("密码（可留空）") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val url = netUrl.trim()
+                    if (url.isNotEmpty()) {
+                        showNetDialog = false
+                        onPlaySmb(url, netUser.trim(), netPass, emptyList())
+                    }
+                }) { Text("播放") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNetDialog = false }) { Text("取消") }
+            },
+        )
+    }
+
     if (showHistory) {
         HistoryScreen(
             items = recent.items,
@@ -348,6 +410,9 @@ fun BrowserScreen(
             Text(text = "笨笨鱼player", fontSize = 22.sp, modifier = Modifier.weight(1f))
             IconButton(onClick = { showHistory = true }) {
                 Icon(Icons.Filled.History, contentDescription = "播放历史")
+            }
+            IconButton(onClick = { showNetDialog = true }) {
+                Icon(Icons.Filled.Lan, contentDescription = "网络播放")
             }
             TextButton(onClick = onPickFile) { Text("打开文件") }
             IconButton(onClick = { showSettings = true }) {

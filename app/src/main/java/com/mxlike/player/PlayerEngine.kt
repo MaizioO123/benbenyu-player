@@ -125,6 +125,13 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
     private var smbUser: String = ""
     private var smbPassword: String = ""
 
+    /** 直接交给 libVLC 的协议（不做 SMB 那套凭据拼接 / 路径编码）。 */
+    private val URL_SCHEMES = setOf(
+        "http", "https", "ftp", "sftp", "ftps", "rtsp", "rtsps",
+        "udp", "rtp", "mms", "mmsh", "rtmp",
+    )
+
+
     /** 当前播的是不是 NAS 片源（决定字幕菜单里要不要显示「选本目录字幕」）。 */
     val hasSmbSource: Boolean get() = currentSmbPath != null
 
@@ -877,6 +884,15 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         start(uri.toString(), uri)
     }
 
+    /**
+     * 播放网络地址。
+     *
+     * 两条路：
+     * - `smb://`：走 SMB 那套（补凭据进 URL、编码路径、记住 NAS 密码、允许同目录字幕）。
+     * - `http/https/ftp/sftp/rtsp/...`：**原样**交给 libVLC，不再二次编码（以前统一过 encodePath，
+     *   会把地址里的 `%20` 编成 `%2520`，签名链接/中文名直接 404）；账号密码走媒体选项，
+     *   不碰 NAS 存的那份密码。
+     */
     fun openNetwork(
         input: String,
         user: String,
@@ -886,11 +902,25 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         if (released) return
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return
+        val scheme = runCatching { Uri.parse(trimmed).scheme?.lowercase() }.getOrNull()
+        val isSmb = scheme == "smb"
+        if (!isSmb && scheme !in URL_SCHEMES) {
+            errorMessage = "地址要以 smb:// 或 http:// 开头；也支持 ftp / sftp / rtsp / .m3u8 等"
+            return
+        }
         // 记下原始路径与凭据：字幕菜单的「选同目录字幕」要用它们去列目录 / 补凭据
-        currentSmbPath = if (trimmed.startsWith("smb://", ignoreCase = true)) trimmed else null
+        currentSmbPath = if (isSmb) trimmed else null
         smbUser = user.trim()
         smbPassword = password
-        val mrl = encodePath(buildSmbMrl(trimmed, user.trim(), password))
+        // 凭据统一塞进 URL 的 authority 段：libVLC 的 HTTP 访问会把 userinfo 转成
+        // Authorization 头（实测 :http-user / :http-pwd 那两个媒体选项不生效）。
+        // SMB 还要额外做一次路径编码（给 VLC 的 MRL 用），其它协议**不能**再编码，
+        // 否则地址里的 %20 会变成 %2520。
+        val mrl = if (isSmb) {
+            encodePath(buildSmbMrl(trimmed, user.trim(), password))
+        } else {
+            withCredentials(trimmed, user.trim(), password)
+        }
         // 失败排查用：只记用户名和密码长度，不记密码本身
         Diagnostics.log(
             "Open",
@@ -899,18 +929,22 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
                 " subs=" + subtitles.size +
                 " mrl=" + maskCredential(mrl),
         )
-        // 播放不改地址：地址只由登录页的「连接」写入
-        lastUser = user.trim()
-        // 只记用户名；服务器地址由登录页的连接动作写入
-        prefs.edit()
-            .putString(KEY_USER, user.trim())
-            .apply()
-        if (rememberPassword) {
-            SecureStore.savePassword(appContext, password)
-            savedPassword = password
+        // 只有 SMB 才把用户名/密码记到 NAS 那套设置里；
+        // 播一个 HTTP 流不该覆盖掉 NAS 里存的密码。
+        if (isSmb) {
+            lastUser = user.trim()
+            prefs.edit()
+                .putString(KEY_USER, user.trim())
+                .apply()
+            if (rememberPassword) {
+                SecureStore.savePassword(appContext, password)
+                savedPassword = password
+            }
         }
-        autoMatchedSubtitles = subtitles.map { path ->
-            encodePath(buildSmbMrl(path, user.trim(), password))
+        autoMatchedSubtitles = if (isSmb) {
+            subtitles.map { path -> encodePath(buildSmbMrl(path, user.trim(), password)) }
+        } else {
+            emptyList()
         }
         start(mrl, null)
     }
@@ -1371,6 +1405,24 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         mainHandler.postDelayed(task, 300)
     }
 
+    /**
+     * 把凭据塞进 URL 的 authority 段（`scheme://user:pass@host/path`）。
+     *
+     * 关键是**只判断 authority 段里有没有 `@`**：路径里带 `@`（文件名 `a@b.mp4`）
+     * 不能当成"已经有凭据"，那个 bug 让整类文件播不了。
+     */
+    private fun withCredentials(input: String, user: String, password: String): String {
+        if (user.isEmpty()) return input
+        val sep = input.indexOf("://")
+        if (sep < 0) return input
+        val schemeEnd = sep + 3
+        val rest = input.substring(schemeEnd)
+        val authorityEnd = rest.indexOf('/').let { if (it < 0) rest.length else it }
+        if (rest.substring(0, authorityEnd).contains("@")) return input
+        val auth = Uri.encode(user) + ":" + Uri.encode(password)
+        return input.substring(0, schemeEnd) + auth + "@" + rest
+    }
+
     private fun buildSmbMrl(input: String, user: String, password: String): String {
         if (user.isEmpty()) return input
         if (!input.startsWith("smb://", ignoreCase = true)) return input
@@ -1499,6 +1551,10 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         val kind = when {
             source.startsWith("smb://", ignoreCase = true) -> "NAS（SMB）"
             source.startsWith("content://", ignoreCase = true) -> "本地"
+            source.startsWith("rtsp", ignoreCase = true) -> "网络（RTSP）"
+            source.startsWith("ftp", ignoreCase = true) || source.startsWith("sftp", ignoreCase = true) -> "网络（FTP）"
+            source.startsWith("http", ignoreCase = true) -> "网络（HTTP）"
+            source.contains("://") -> "网络（" + source.substringBefore("://").uppercase() + "）"
             else -> "文件"
         }
         val name = title.ifBlank { source.substringAfterLast('/') }
