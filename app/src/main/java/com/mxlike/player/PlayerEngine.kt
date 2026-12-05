@@ -1220,7 +1220,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         if (!input.startsWith("smb://", ignoreCase = true)) return input
         val rest = input.substring("smb://".length)
         // 只有当 @ 出现在「主机名那一段」（authority）里才算已经带了凭据。
-        // 以前这里是 rest.contains("@")：文件名里带 @（比如 489155.com@ABF-399-C.mp4）
+        // 以前这里是 rest.contains("@")：文件名里带 @（比如 … AVC@Hi10P ….mkv）
         // 就会被误判成「已有凭据」，于是 MRL 里没有用户名密码，libVLC 匿名连接，
         // 服务器回 STATUS_ACCESS_DENIED，表现为「这个文件夹不能播放」。
         val authorityEnd = rest.indexOf('/').let { if (it < 0) rest.length else it }
