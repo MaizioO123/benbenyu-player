@@ -287,3 +287,15 @@ adb shell content call --uri content://media --method scan_volume --arg external
 - [ ] Release 已建，APK 资产已挂，说明指向 CHANGELOG
 - [ ] Pages 站点能打开、截图正常显示
 ```
+
+---
+
+## 隐私检查（每次发版必须做）
+
+发布说明里不要出现用户的真实文件名、目录名、账号或内网地址，一律用占位（xxx.mp4、某部片子）。发版前先跑一次扫描：
+
+```n
+python scan_public.py --notes release-notes-X.Y.Z.md
+
+```n
+有命中就不要发。
