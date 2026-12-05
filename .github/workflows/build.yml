@@ -3,11 +3,6 @@ name: Build APK
 on:
   push:
     branches: [ main, master ]
-    # 只改文档时不用跑一遍 APK 构建
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - 'LICENSE'
   workflow_dispatch:
 
 jobs:
@@ -35,6 +30,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug
-          path: app/build/outputs/apk/debug/*.apk
+          name: apk-debug
+          path: app/build/outputs/apk/**/*.apk
           if-no-files-found: error
