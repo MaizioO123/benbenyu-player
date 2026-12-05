@@ -94,6 +94,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -216,8 +217,19 @@ fun BrowserScreen(
         result
             .onSuccess {
                 nasEntries = it
-                // 浏览到哪一层就记哪一层（并落盘），重连时不会指向某个文件
-                engine.rememberServer(currentUrl)
+                // 注意：浏览不写登录页地址——地址只由「连接」写入，见 rememberNasAddress
+                // 整目录排进后台预热：可见项仍然优先，其余慢慢补，下次进来就是缓存
+                // 两个开关各自独立：开哪个就预热哪一类，都关就不读 NAS
+                val wantFiles = settings.nasThumbnails.value
+                val wantDirs = settings.nasFolderThumbnails.value
+                if (wantFiles || wantDirs) {
+                    val warm = when {
+                        wantFiles && wantDirs -> it
+                        wantFiles -> it.filter { e -> !e.isDir }
+                        else -> it.filter { e -> e.isDir }
+                    }
+                    withContext(Dispatchers.IO) { NasThumbnails.warmUp(context, warm, browser.cifs()) }
+                }
             }
             .onFailure {
                 nasEntries = emptyList()
@@ -277,8 +289,6 @@ fun BrowserScreen(
         }
         when (entry.kind) {
             EntryKind.SMB -> {
-                // 记住"当前目录"而不是具体文件，重连才不会指向文件
-                engine.lastServer = currentUrl.trimEnd('/')
                 onPlaySmb(
                 entry.path, smbUser, password,
                 subs.filter { it.kind == EntryKind.SMB }.map { it.path },
@@ -560,6 +570,8 @@ fun BrowserScreen(
                                             connected = true
                                             nasError = null
                                             engine.rememberNasPassword(user, password)
+                                            // 地址固定成用户填的这个：浏览过程不再改它
+                                            engine.rememberNasAddress(serverUrl)
                                             currentUrl =
                                                 if (serverUrl.endsWith("/")) serverUrl else "$serverUrl/"
                                             nasRoot = currentUrl.trimEnd('/')
@@ -616,6 +628,7 @@ fun BrowserScreen(
                             }
                             TextButton(onClick = {
                                 browser.disconnect()
+                                NasThumbnails.cancelWarmUp()
                                 connected = false
                                 nasEntries = emptyList()
                             }) {
@@ -642,6 +655,7 @@ fun BrowserScreen(
                             showThumb = true,
                             browser = browser,
                             nasThumb = settings.nasThumbnails.value,
+                            nasFolderThumb = settings.nasFolderThumbnails.value,
                             onClick = { entry ->
                                 if (entry.isDir) {
                                     currentUrl =
@@ -807,6 +821,7 @@ private fun EntryCollection(
     showThumb: Boolean = true,
     browser: SmbBrowser? = null,
     nasThumb: Boolean = true,
+    nasFolderThumb: Boolean = true,
     onClick: (Entry) -> Unit,
 ) {
     if (entries.isEmpty()) {
@@ -824,7 +839,14 @@ private fun EntryCollection(
             modifier = Modifier.fillMaxSize(),
         ) {
             items(entries) { entry ->
-                EntryCard(entry = entry, showThumb = showThumb, browser = browser, nasThumb = nasThumb, onClick = { onClick(entry) })
+                EntryCard(
+                    entry = entry,
+                    showThumb = showThumb,
+                    browser = browser,
+                    nasThumb = nasThumb,
+                    nasFolderThumb = nasFolderThumb,
+                    onClick = { onClick(entry) },
+                )
             }
         }
     } else {
@@ -833,7 +855,14 @@ private fun EntryCollection(
             modifier = Modifier.fillMaxSize(),
         ) {
             items(entries) { entry ->
-                EntryRow(entry = entry, showThumb = showThumb, browser = browser, nasThumb = nasThumb, onClick = { onClick(entry) })
+                EntryRow(
+                    entry = entry,
+                    showThumb = showThumb,
+                    browser = browser,
+                    nasThumb = nasThumb,
+                    nasFolderThumb = nasFolderThumb,
+                    onClick = { onClick(entry) },
+                )
             }
         }
     }
@@ -845,6 +874,7 @@ private fun EntryCard(
     showThumb: Boolean,
     browser: SmbBrowser? = null,
     nasThumb: Boolean = true,
+    nasFolderThumb: Boolean = true,
     onClick: () -> Unit,
 ) {
     Column(
@@ -855,6 +885,9 @@ private fun EntryCard(
             .padding(8.dp),
     ) {
         val visual = entryVisual(entry)
+        // 文件夹只有 NAS 才有封面（本地/SAF 目录取帧代价太大，不值得）
+        val remoteEnabled = if (entry.isDir) nasFolderThumb else nasThumb
+        val showImage = showThumb && (!entry.isDir || (entry.kind == EntryKind.SMB && remoteEnabled))
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -864,15 +897,16 @@ private fun EntryCard(
                 .border(1.dp, Color(0x14FFFFFF), RoundedCornerShape(6.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            if (showThumb && !entry.isDir) {
+            if (showImage) {
                 EntryThumb(
                     entry = entry,
                     browser = browser,
-                    nasThumb = nasThumb,
+                    remoteEnabled = remoteEnabled,
                     modifier = Modifier.fillMaxSize(),
                     fallbackIcon = visual.icon,
                     fallbackTint = visual.tint,
-                    iconSize = 76.dp,
+                    iconSize = if (entry.isDir) 88.dp else 76.dp,
+                    badgeSize = 16.dp,
                 )
             } else {
                 Icon(
@@ -915,6 +949,7 @@ private fun EntryRow(
     showThumb: Boolean,
     browser: SmbBrowser? = null,
     nasThumb: Boolean = true,
+    nasFolderThumb: Boolean = true,
     onClick: () -> Unit,
 ) {
     Row(
@@ -925,6 +960,8 @@ private fun EntryRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val visual = entryVisual(entry)
+        val remoteEnabled = if (entry.isDir) nasFolderThumb else nasThumb
+        val showImage = showThumb && (!entry.isDir || (entry.kind == EntryKind.SMB && remoteEnabled))
         Box(
             modifier = Modifier
                 .size(width = 96.dp, height = 54.dp)
@@ -933,15 +970,16 @@ private fun EntryRow(
                 .border(1.dp, Color(0x14FFFFFF), RoundedCornerShape(6.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            if (showThumb && !entry.isDir) {
+            if (showImage) {
                 EntryThumb(
                     entry = entry,
                     browser = browser,
-                    nasThumb = nasThumb,
+                    remoteEnabled = remoteEnabled,
                     modifier = Modifier.fillMaxSize(),
                     fallbackIcon = visual.icon,
                     fallbackTint = visual.tint,
-                    iconSize = 44.dp,
+                    iconSize = if (entry.isDir) 48.dp else 44.dp,
+                    badgeSize = 10.dp,
                 )
             } else {
                 Icon(
@@ -976,10 +1014,6 @@ private data class EntryVisual(
     val background: Color,
 )
 
-private val VIDEO_EXTS = setOf(
-    "mp4", "mkv", "avi", "mov", "m4v", "ts", "m2ts", "mts", "wmv", "flv", "webm",
-    "rmvb", "rm", "mpg", "mpeg", "vob", "3gp", "ogv", "asf", "divx", "f4v",
-)
 private val AUDIO_EXTS = setOf("mp3", "flac", "aac", "m4a", "ogg", "opus", "wav", "wma", "ape", "dts", "ac3", "eac3", "mka")
 private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "tif", "tiff")
 private val ARCHIVE_EXTS = setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso")
@@ -1053,45 +1087,73 @@ private fun entryMeta(entry: Entry): String {
  *
  * - 本地 / SAF：走系统 `ContentResolver.loadThumbnail`（[ThumbCache]）
  * - NAS(SMB)：走 [NasThumbnails]（jcifs 随机读 + MediaMetadataRetriever 取帧），
+ *   视频取自己的帧，文件夹取里面第一个视频的帧；
  *   没取到或没打开开关就显示类型图标
  */
 @Composable
 private fun EntryThumb(
     entry: Entry,
     browser: SmbBrowser?,
-    nasThumb: Boolean,
+    remoteEnabled: Boolean,
     modifier: Modifier,
     fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector = Icons.Filled.Movie,
     fallbackTint: Color = Color(0xFF6B7684),
     iconSize: androidx.compose.ui.unit.Dp = 24.dp,
+    badgeSize: androidx.compose.ui.unit.Dp = 14.dp,
 ) {
     val context = LocalContext.current
     val path = entry.path
     val isSmb = entry.kind == EntryKind.SMB
 
-    var bitmap by remember(path) {
+    var bitmap by remember(path, remoteEnabled) {
         mutableStateOf(
-            if (isSmb) NasThumbnails.cached(context, entry)?.asImageBitmap() else ThumbCache.get(path)
+            when {
+                // 开关关掉就连缓存也不显示：文案说的是「只显示类型图标」，得说到做到
+                isSmb && !remoteEnabled -> null
+                isSmb -> NasThumbnails.cached(context, entry)?.asImageBitmap()
+                else -> ThumbCache.get(path)
+            }
         )
     }
-    LaunchedEffect(path, nasThumb) {
+    LaunchedEffect(path, remoteEnabled) {
         if (bitmap != null) return@LaunchedEffect
         if (isSmb) {
-            if (!nasThumb) return@LaunchedEffect
-            val cifs = browser?.cifs()
-            bitmap = withContext(Dispatchers.IO) { NasThumbnails.load(context, entry, cifs) }?.asImageBitmap()
+            if (!remoteEnabled) return@LaunchedEffect
+            // 字幕/iso/torrent 这类没有帧可取，别白排一次请求
+            if (!entry.isDir && !isVideoName(entry.name)) return@LaunchedEffect
+            // load() 是挂起的：排队在后台工位里做，卡片滚走就自动作废，不用在这里重试
+            bitmap = NasThumbnails.load(context, entry, browser?.cifs())?.asImageBitmap()
         } else {
             bitmap = withContext(Dispatchers.IO) { ThumbCache.load(context, path) }
         }
     }
     val image = bitmap
     if (image != null) {
-        Image(
-            bitmap = image,
-            contentDescription = null,
-            modifier = modifier,
-            contentScale = ContentScale.Crop,
-        )
+        Box(modifier = modifier) {
+            Image(
+                bitmap = image,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
+            // 文件夹封面右下角压一个小文件夹角标：否则一眼看不出这是目录还是视频
+            if (entry.isDir) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(4.dp)
+                        .background(Color(0xB3000000), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 3.dp, vertical = 2.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Folder,
+                        contentDescription = null,
+                        modifier = Modifier.size(badgeSize),
+                        tint = Color(0xFFA8CCEA),
+                    )
+                }
+            }
+        }
     } else {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
             Icon(
