@@ -247,6 +247,43 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
     /** 最后已知的播放位置（heartbeat / seek 更新），用于从 Ended 状态恢复。 */
     private var lastKnownPosMs = 0L
 
+    /** 待执行的合并 seek 目标（-1 表示没有）。 */
+    private var pendingSeekMs = -1L
+
+    /** 上次真正下发 seek 的时间，用于判断"是不是连点"。 */
+    private var lastSeekIssuedAtMs = 0L
+
+    /** 这一轮合并掉了多少个请求（仅用于日志）。 */
+    private var coalescedSeekCount = 0
+
+    /** 是否已经有排队中的执行任务（节流用，不重置计时器）。 */
+    private var seekScheduled = false
+
+    /**
+     * 节流间隔：连点期间最多每 400ms 真正下发一次 seek（永远用最新的目标）。
+     * 注意是"节流"不是"防抖"——定时器不重置，否则每个请求都会把上一个挤掉，
+     * 结果还是一个请求一次跳（实测双击间隔 450ms 时就是这样）。
+     */
+    private val SEEK_COALESCE_MS = 400L
+
+    /**
+     * "上一次 seek 还没稳定"的判定窗口。双击快进的间隔实测 450~600ms（手势要等双击判定），
+     * 窗口必须比它宽，否则每次双击都各自下发、等于没合并。跳转后画面稳定通常也要几百毫秒，
+     * 所以这个值同时也是"别在上一次跳转还在缓冲时又压一次"的间隔。
+     */
+    private val SEEK_SETTLE_MS = 650L
+
+    /** 合并窗口到点后执行 [pendingSeekMs]。 */
+    private val seekCoalescer = object : Runnable {
+        override fun run() {
+            seekScheduled = false
+            if (released) return
+            val target = pendingSeekMs
+            pendingSeekMs = -1L
+            if (target >= 0) performSeek(target)
+        }
+    }
+
     /** EndReached 误报的自动恢复次数，避免死循环。 */
     private var bogusEndCount = 0
     private var stallTicks = 0
@@ -1060,6 +1097,9 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         lastRawDurationMs = 0L
         lastKnownPosMs = 0L
         bogusEndCount = 0
+        pendingSeekMs = -1L
+        coalescedSeekCount = 0
+        mainHandler.removeCallbacks(seekCoalescer)
         clearAbLoop()
         externalAudioNames.clear()
         externalSubtitleNames.clear()
@@ -2003,17 +2043,52 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         if (mediaPlayer.isPlaying) pause() else play()
     }
 
+    /**
+     * 跳转。**高频请求会合并**：250ms 内连续来多个目标时只下发最后一个。
+     *
+     * 为什么需要：SMB 上的大 MP4（moov 在尾部）连续下 seek 时，输入层某次读取失败会被
+     * 解复用器当成"读到末尾"，直接抛 EndReached，播放器进 Ended 状态后再点播放没反应。
+     * MX Player 里也有同样的补丁，它的日志原文是
+     * "Ignore frequent seek request because it may make MediaPlayer get stupid."（200ms 内丢弃）。
+     * 我们是"合并"而不是"丢弃"：连点快进的最终落点仍然准确。
+     */
     fun seekTo(ms: Long) {
         if (released) return
         val target = ms.coerceIn(0L, duration().let { if (it > 0) it else Long.MAX_VALUE })
+        lastSeekTargetMs = target
+        lastKnownPosMs = target
+        val now = SystemClock.elapsedRealtime()
+        // 距上次真正下发超过两个窗口，说明不是连点，直接跳，保持单次跳转的即时感
+        if (now - lastSeekIssuedAtMs > SEEK_SETTLE_MS) {
+            pendingSeekMs = -1L
+            coalescedSeekCount = 0
+            seekScheduled = false
+            mainHandler.removeCallbacks(seekCoalescer)
+            performSeek(target)
+            return
+        }
+        pendingSeekMs = target
+        coalescedSeekCount++
+        // 关键：已经有排队中的定时器就不重置，保证"每 400ms 最多一次"，
+        // 而不是"每次请求都把上一次推迟"的防抖语义。
+        if (!seekScheduled) {
+            seekScheduled = true
+            mainHandler.postDelayed(seekCoalescer, SEEK_COALESCE_MS)
+        }
+    }
+
+    /** 真正把 seek 交给 libVLC。 */
+    private fun performSeek(target: Long) {
+        if (released) return
         val from = currentPosition()
         Diagnostics.log(
             "Seek",
-            "跳到 " + formatDurationMs(target) + "（原 " + formatDurationMs(from) + "）pos=" + target,
+            "跳到 " + formatDurationMs(target) + "（原 " + formatDurationMs(from) + "）pos=" + target +
+                if (coalescedSeekCount > 1) "  合并 $coalescedSeekCount 次请求" else "",
         )
-        lastSeekTargetMs = target
-        lastKnownPosMs = target
+        coalescedSeekCount = 0
         lastSeekAtMs = SystemClock.elapsedRealtime()
+        lastSeekIssuedAtMs = lastSeekAtMs
         lastHeartbeatPos = -1L
         stallTicks = 0
         runCatching { mediaPlayer.time = target }
