@@ -215,6 +215,9 @@ class SmbBrowser {
         }
     }
 
+    /** 缩略图取帧要复用同一个 SMB 会话（凭据、连接池都在里面）。 */
+    fun cifs(): CIFSContext? = cifsContext
+
     fun disconnect() {
         cifsContext = null
     }
