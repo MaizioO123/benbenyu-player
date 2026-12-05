@@ -815,9 +815,9 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
                 " pwdLen=" + password.length +
                 " mrl=" + maskCredential(mrl),
         )
-        // 注意：这里不覆盖 lastServer，由浏览页记成所在目录，避免下次重连指向文件
+        // 播放不改地址：地址只由登录页的「连接」写入
         lastUser = user.trim()
-        // 只记用户名；服务器地址由浏览页按"当前目录"写，避免重连指向具体文件
+        // 只记用户名；服务器地址由登录页的连接动作写入
         prefs.edit()
             .putString(KEY_USER, user.trim())
             .apply()
@@ -1091,9 +1091,15 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         openFd = null
     }
 
-    /** 记住当前浏览到的 NAS 目录（同时落盘，重启后仍是目录而不是某个文件）。 */
-    fun rememberServer(url: String) {
-        val trimmed = url.trimEnd('/')
+    /**
+     * 记住 NAS 地址——**只记用户在登录页填的那个地址**。
+     *
+     * 以前这里会被「当前浏览到的目录」反复覆盖：进到深层目录、杀进程、重开，
+     * 登录页地址就变成那个深层目录；直接连接后根目录也变成它，连"上一层"都点不动。
+     * 现在浏览过程完全不碰这个值，只有连接成功时才写一次。
+     */
+    fun rememberNasAddress(address: String) {
+        val trimmed = address.trimEnd('/')
         if (trimmed.isEmpty()) return
         lastServer = trimmed
         prefs.edit().putString(KEY_SERVER, trimmed).apply()
@@ -1213,7 +1219,12 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         if (user.isEmpty()) return input
         if (!input.startsWith("smb://", ignoreCase = true)) return input
         val rest = input.substring("smb://".length)
-        if (rest.contains("@")) return input
+        // 只有当 @ 出现在「主机名那一段」（authority）里才算已经带了凭据。
+        // 以前这里是 rest.contains("@")：文件名里带 @（比如 489155.com@ABF-399-C.mp4）
+        // 就会被误判成「已有凭据」，于是 MRL 里没有用户名密码，libVLC 匿名连接，
+        // 服务器回 STATUS_ACCESS_DENIED，表现为「这个文件夹不能播放」。
+        val authorityEnd = rest.indexOf('/').let { if (it < 0) rest.length else it }
+        if (rest.substring(0, authorityEnd).contains("@")) return input
         val auth = Uri.encode(user) + ":" + Uri.encode(password)
         return "smb://" + auth + "@" + rest
     }
