@@ -123,6 +123,15 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
                 )
             }
             item {
+                ChoiceRow(
+                    title = "控制条自动隐藏（MX 默认 2 秒；任何触摸都会重新计时）",
+                    options = ControlsHide.entries,
+                    selected = settings.controlsHide.value,
+                    label = { it.label },
+                    onSelect = { settings.controlsHide.set(it) },
+                )
+            }
+            item {
                 SwitchRow(
                     title = "暂停时保持亮屏",
                     subtitle = "默认关，省电；开启后暂停也不熄屏",
