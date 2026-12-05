@@ -1153,23 +1153,58 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         return target?.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "视频"
     }
 
-    /** libVLC 的 addSlave 不接受 content://，先复制到应用缓存再给真实路径。 */
+    /**
+     * 把字幕变成 libVLC 能直接读的本地 UTF-8 文件。
+     *
+     * 两个坑一起处理：
+     * 1. `addSlave` 不认 `content://`，所以要落成本地文件；
+     * 2. libVLC 默认按 UTF-8 解字幕，GBK/GB18030/Big5 编码的 .srt 会整片乱码（实测《海盗电台》
+     *    的简体是 GB18030、繁体是 Big5）。这里先自己判编码转成 UTF-8 再喂给它。
+     */
     private fun subtitlePathFor(uriString: String): String? {
         val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return null
-        if (uri.scheme != "content") {
-            // 裸路径 libVLC 认不出来，统一成 file://
-            return if (uri.scheme == null) android.net.Uri.fromFile(java.io.File(uriString)).toString() else uriString
+        val bytes = when (uri.scheme?.lowercase()) {
+            "content" -> runCatching {
+                appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull()
+            "smb" -> readSmbBytes(uriString)
+            "file" -> runCatching { File(uri.path ?: return null).readBytes() }.getOrNull()
+            null -> runCatching { File(uriString).readBytes() }.getOrNull()
+            else -> return uriString      // http 之类原样交给 libVLC
+        } ?: return null
+        if (bytes.isEmpty()) return null
+        Diagnostics.log("Sub", "字幕字节 " + bytes.size + "，开始判定编码")
+        val ext = uriString.substringAfterLast('/').substringAfterLast('.', "srt").lowercase().take(5)
+        val dir = File(appContext.cacheDir, "subs").apply { mkdirs() }
+        val out = File(dir, Integer.toHexString(bytes.contentHashCode()) + "-" + bytes.size + "." + ext)
+        if (!out.exists() || out.length() == 0L) {
+            val utf8 = SubtitleText.toUtf8(bytes) ?: return null
+            runCatching { out.writeBytes(utf8) }.getOrNull()
         }
-        return runCatching {
-            val dir = File(appContext.cacheDir, "subs").apply { mkdirs() }
-            val name = displayNameOf(uriString, uri).substringAfterLast('/')
-            val out = File(dir, name)
-            appContext.contentResolver.openInputStream(uri)?.use { input ->
-                out.outputStream().use { input.copyTo(it) }
-            }
-            if (out.length() > 0) android.net.Uri.fromFile(out).toString() else null
-        }.getOrNull()
+        if (out.length() == 0L) return null
+        return android.net.Uri.fromFile(out).toString()
     }
+
+    /** 用当前 NAS 凭据读一个 smb:// 文件（字幕都很小，整块读）。 */
+    private fun readSmbBytes(mrl: String): ByteArray? = runCatching {
+        val rest = mrl.substringAfter("smb://", "")
+        val slash = rest.indexOf('/')
+        if (slash <= 0) return null
+        val authority = rest.substring(0, slash)
+        val at = authority.lastIndexOf('@')
+        val user = if (at >= 0) Uri.decode(authority.substring(0, at).substringBefore(':')) else ""
+        val pass = if (at >= 0) Uri.decode(authority.substring(0, at).substringAfter(':', "")) else ""
+        // MRL 里的路径是百分号编码的（给 VLC 用），jcifs 不认编码，要逐段解回来
+        val rawPath = rest.substring(slash).split('/')
+            .joinToString("/") { seg -> if (seg.isEmpty()) seg else Uri.decode(seg) }
+        val url = "smb://" + authority.substring(at + 1) + rawPath
+        val base = jcifs.context.BaseContext(jcifs.config.PropertyConfiguration(java.util.Properties()))
+        val cifs = if (user.isBlank()) base
+        else base.withCredentials(jcifs.smb.NtlmPasswordAuthenticator("", user, pass))
+        jcifs.smb.SmbFile(url, cifs).openInputStream().use { it.readBytes() }
+    }.onFailure {
+        Diagnostics.log("Sub", "读 SMB 字幕失败：" + (it.message ?: it.javaClass.simpleName))
+    }.getOrNull()
 
     private fun closeOpenFd() {
         runCatching { openFd?.close() }
@@ -1229,11 +1264,46 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
     }
 
     /** 把候选的同名字幕挂上去（只挂第一个为选中，其余作为可切换轨道）。 */
+    /**
+     * 把候选字幕挂上去。
+     *
+     * 字幕要先落成本地 UTF-8 文件（见 [subtitlePathFor]），而 NAS 字幕要读网络——
+     * 这里必须避开主线程，否则直接 NetworkOnMainThreadException。纯本地文件走同步快路，
+     * 其余丢到后台线程处理，完了再回主线程挂载。
+     */
     private fun applyPendingSubtitles() {
         val subtitles = pendingSubtitles
         val audios = pendingAudios
         pendingSubtitles = emptyList()
         pendingAudios = emptyList()
+        if (subtitles.isEmpty() && audios.isEmpty()) return
+        val needsIo = (subtitles + audios).any { needsBackgroundPrepare(it) }
+        if (!needsIo) {
+            attachPrepared(subtitles, audios, subtitles.mapNotNull { subtitlePathFor(it) })
+            return
+        }
+        Thread({
+            val resolved = subtitles.mapNotNull { path ->
+                runCatching { subtitlePathFor(path) }.getOrNull()
+            }
+            mainHandler.post {
+                if (!released) attachPrepared(subtitles, audios, resolved)
+            }
+        }, "subtitle-prep").start()
+    }
+
+    /** 这几种来源要读磁盘/网络，不能在主线程做。 */
+    private fun needsBackgroundPrepare(uriString: String): Boolean {
+        val scheme = runCatching { Uri.parse(uriString).scheme?.lowercase() }.getOrNull()
+        return scheme == "smb" || scheme == "content" || scheme == null || scheme == "file"
+    }
+
+    private fun attachPrepared(
+        subtitles: List<String>,
+        audios: List<String>,
+        resolved: List<String>,
+    ) {
+        if (released) return
         if (audios.isNotEmpty()) {
             audios.forEach { path ->
                 runCatching {
@@ -1245,7 +1315,6 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         }
         if (subtitles.isEmpty()) return
         val before = mediaPlayer.spuTracks?.map { it.id }?.toSet() ?: emptySet()
-        val resolved = subtitles.mapNotNull { subtitlePathFor(it) }
         Diagnostics.log("Sub", "挂载候选 " + subtitles.size + " 条，可解析 " + resolved.size + " 条")
         resolved.forEachIndexed { index, path ->
             val added = runCatching {
@@ -1710,19 +1779,33 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
     }
 
     /** 返回是否成功挂上外挂字幕。 */
+    /**
+     * 挂一条外挂字幕。返回是否“已受理”——真正挂上是在后台线程转码完之后，
+     * 失败会走 [errorMessage] 弹提示，所以这里是乐观返回。
+     */
     fun addExternalSubtitle(uri: Uri): Boolean {
         if (released) return false
+        val raw = uri.toString()
+        Thread({
+            val realPath = runCatching { subtitlePathFor(raw) }.getOrNull()
+            mainHandler.post { if (!released) attachSingleSubtitle(raw, uri, realPath) }
+        }, "subtitle-prep").start()
+        return true
+    }
+
+    private fun attachSingleSubtitle(raw: String, uri: Uri, realPath: String?) {
+        if (released) return
         val before = mediaPlayer.spuTracks?.map { it.id }?.toSet() ?: emptySet()
-        val realPath = subtitlePathFor(uri.toString())
         val ok = runCatching {
-            mediaPlayer.addSlave(IMedia.Slave.Type.Subtitle, Uri.parse(realPath ?: uri.toString()), true)
+            mediaPlayer.addSlave(IMedia.Slave.Type.Subtitle, Uri.parse(realPath ?: raw), true)
         }.getOrDefault(false)
-        if (!ok) errorMessage = "外挂字幕加载失败（可尝试换一个文件格式，如 .srt/.ass）"
-        if (ok) {
-            if (!externalSubtitleUris.contains(uri.toString())) externalSubtitleUris.add(uri.toString())
-            scheduleExternalMark(isAudio = false, before = before, names = listOf(fileNameOf(uri)))
+        Diagnostics.log("Sub", "手动挂字幕 ok=" + ok + " " + raw.substringAfterLast('/'))
+        if (!ok) {
+            errorMessage = "外挂字幕加载失败（可尝试换一个文件格式，如 .srt/.ass）"
+            return
         }
-        return ok
+        if (!externalSubtitleUris.contains(raw)) externalSubtitleUris.add(raw)
+        scheduleExternalMark(isAudio = false, before = before, names = listOf(fileNameOf(uri)))
     }
 
     fun changeSubtitleDelay(deltaMs: Long) {
