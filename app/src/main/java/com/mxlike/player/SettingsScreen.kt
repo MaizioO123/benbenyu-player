@@ -231,16 +231,27 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
             }
             item {
                 SwitchRow(
-                    title = "NAS 封面预览",
-                    subtitle = "进目录时为远端视频生成封面（首次读 NAS 几 MB，之后走缓存）；关掉只显示类型图标",
+                    title = "NAS 视频封面",
+                    subtitle = "为远端视频取帧当缩略图（首次读 NAS 几 MB，之后走缓存）；关掉只显示类型图标。只管文件，不管文件夹",
                     checked = settings.nasThumbnails.value,
                     onChange = { settings.nasThumbnails.set(it) },
                 )
             }
             item {
+                SwitchRow(
+                    title = "NAS 文件夹封面",
+                    subtitle = "用文件夹里第一个视频的帧当文件夹的图（MX 的做法）；关掉只显示文件夹图标。与上面那个互不影响",
+                    checked = settings.nasFolderThumbnails.value,
+                    onChange = { settings.nasFolderThumbnails.set(it) },
+                )
+            }
+            item {
                 var thumbBytes by remember { mutableLongStateOf(0L) }
                 var thumbCount by remember { mutableIntStateOf(0) }
-                LaunchedEffect(settings.nasThumbnails.value) {
+                LaunchedEffect(
+                    settings.nasThumbnails.value,
+                    settings.nasFolderThumbnails.value,
+                ) {
                     thumbBytes = withContext(Dispatchers.IO) { NasThumbnails.cacheSizeBytes(context) }
                     thumbCount = withContext(Dispatchers.IO) { NasThumbnails.cacheCount(context) }
                 }
@@ -249,7 +260,7 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "封面缓存 " + "%.1f".format(thumbBytes / 1048576f) + " MB / " + thumbCount + " 张",
+                        text = "封面缓存 " + "%.1f".format(thumbBytes / 1048576f) + " MB / " + thumbCount + " 张（保留 90 天）",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
