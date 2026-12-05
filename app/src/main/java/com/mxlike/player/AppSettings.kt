@@ -78,6 +78,12 @@ class AppSettings(context: Context) {
     /** NAS 文件夹封面：用文件夹里第一个视频的帧当文件夹的图（会多读一层目录）。 */
     val nasFolderThumbnails = BoolSetting(prefs, "nas_folder_thumbnails", true)
 
+    /**
+     * 不显示封面的目录：一行一个文件夹名或路径片段，大小写不敏感。
+     * 命中的目录/文件不取帧、不读 NAS，只显示文件夹或类型图标（浏览和播放不受影响）。
+     */
+    val coverBlocklist = StringSetting(prefs, "cover_blocklist", "")
+
     /** 记住亮度：手势调过之后，后面的视频沿用同一个亮度（MX 的行为）。 */
     val rememberBrightness = BoolSetting(prefs, "remember_brightness", true)
 
@@ -153,6 +159,29 @@ class IntSetting(
         if (state.intValue == value) return
         state.intValue = value
         prefs.edit().putInt(key, value).apply()
+    }
+}
+
+class StringSetting(
+    private val prefs: SharedPreferences,
+    private val key: String,
+    default: String,
+) {
+    private val state = mutableStateOf(prefs.getString(key, default) ?: default)
+    val value: String get() = state.value
+
+    fun set(value: String) {
+        if (state.value == value) return
+        state.value = value
+        prefs.edit().putString(key, value).apply()
+    }
+
+    companion object {
+        /** 把多行 / 逗号分隔的配置拆成规则列表（小写、去空）。 */
+        fun parse(raw: String): List<String> =
+            raw.split('\n', ',', '，', ';', '；')
+                .map { it.trim().lowercase() }
+                .filter { it.isNotEmpty() }
     }
 }
 
