@@ -96,7 +96,29 @@ robocopy 'C:\Users\starc\Documents\mxlike-handoff\mxlike' $stage /E `
 - 文档里的 NAS 地址/账号/密码必须换成占位符再上传（用 `Select-String` 自查一遍）
 - 上传前顺手 `Get-ChildItem -Recurse -File | Select-String "<真实密码片段>|<密码>|192\.168\."` 确认零命中
 
-### 4.2 用 Contents API 逐个 PUT
+### 4.2 一次性推成一个 commit（**必须**）
+
+**不要**用 Contents API 逐个文件 PUT：一个文件一次提交，五六个文件就是五六次 push，
+中间那几次仓库是不自洽的（例如 `BrowserScreen.kt` 已经调用新签名，而 `NasThumbnails.kt`
+还是旧的），CI 正好在中间态触发就会红，你会收到 `run failed: Build APK` 的失败邮件。
+0.9.28 / 0.9.30 两次红就是这么来的。
+
+用 Git Data API 一次推完：
+
+```powershell
+$ws  = 'C:\Users\starc\Documents\deepseek-harness\default-workspace'
+$py  = 'C:\Users\starc\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe'
+& $py "$ws\push_atomic.py" --dry-run        # 先看要改哪些文件
+& $py "$ws\push_atomic.py"                  # 提交信息自动用 versionName + 文件列表
+```
+
+它做的事：对比本地 stage 与远端每个 blob 的 SHA → 新建 blobs → 一次 tree → 一个 commit →
+更新 `refs/heads/main`。结果：**一次提交、一次 CI**。
+
+工作流里也加了 `concurrency`（`build-${{ github.ref }}` + `cancel-in-progress`），
+同一分支连续推送时只保留最后一次构建，不会再刷出一堆排队任务。
+
+### 4.2.1 单个文件的小修（可以直接用 Contents API）
 
 Python（用 DSH 自带的解释器）+ `gh auth token`：
 
