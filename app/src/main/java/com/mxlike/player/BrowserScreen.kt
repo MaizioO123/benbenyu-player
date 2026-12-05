@@ -207,6 +207,10 @@ fun BrowserScreen(
     var nasLoading by remember { mutableStateOf(false) }
     val showHidden = settings.showHidden
 
+    // 「不显示封面的目录」规则：设置一改就推给取帧队列，立刻生效
+    val coverBlocklist = settings.coverBlocklist.value
+    LaunchedEffect(coverBlocklist) { NasThumbnails.setBlockedRules(coverBlocklist) }
+
     LaunchedEffect(connected, currentUrl, showHidden.value) {
         if (!connected || currentUrl.isBlank()) return@LaunchedEffect
         nasLoading = true
@@ -656,6 +660,7 @@ fun BrowserScreen(
                             browser = browser,
                             nasThumb = settings.nasThumbnails.value,
                             nasFolderThumb = settings.nasFolderThumbnails.value,
+                            blocklist = coverBlocklist,
                             onClick = { entry ->
                                 if (entry.isDir) {
                                     currentUrl =
@@ -822,8 +827,13 @@ private fun EntryCollection(
     browser: SmbBrowser? = null,
     nasThumb: Boolean = true,
     nasFolderThumb: Boolean = true,
+    /** 「不显示封面的目录」规则原文：作为参数传进来，规则一改这一列就会重组 */
+    blocklist: String = "",
     onClick: (Entry) -> Unit,
 ) {
+    val blockRules = remember(blocklist) { StringSetting.parse(blocklist) }
+    fun isBlocked(entry: Entry): Boolean =
+        blockRules.isNotEmpty() && blockRules.any { entry.path.lowercase().contains(it) }
     if (entries.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("这里是空的", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -845,6 +855,7 @@ private fun EntryCollection(
                     browser = browser,
                     nasThumb = nasThumb,
                     nasFolderThumb = nasFolderThumb,
+                    blocked = isBlocked(entry),
                     onClick = { onClick(entry) },
                 )
             }
@@ -861,6 +872,7 @@ private fun EntryCollection(
                     browser = browser,
                     nasThumb = nasThumb,
                     nasFolderThumb = nasFolderThumb,
+                    blocked = isBlocked(entry),
                     onClick = { onClick(entry) },
                 )
             }
@@ -875,6 +887,7 @@ private fun EntryCard(
     browser: SmbBrowser? = null,
     nasThumb: Boolean = true,
     nasFolderThumb: Boolean = true,
+    blocked: Boolean = false,
     onClick: () -> Unit,
 ) {
     Column(
@@ -886,8 +899,8 @@ private fun EntryCard(
     ) {
         val visual = entryVisual(entry)
         // 文件夹只有 NAS 才有封面（本地/SAF 目录取帧代价太大，不值得）
-        val remoteEnabled = if (entry.isDir) nasFolderThumb else nasThumb
-        val showImage = showThumb && (!entry.isDir || (entry.kind == EntryKind.SMB && remoteEnabled))
+        val remoteEnabled = (if (entry.isDir) nasFolderThumb else nasThumb) && !blocked
+        val showImage = showThumb && !blocked && (!entry.isDir || (entry.kind == EntryKind.SMB && remoteEnabled))
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -950,6 +963,7 @@ private fun EntryRow(
     browser: SmbBrowser? = null,
     nasThumb: Boolean = true,
     nasFolderThumb: Boolean = true,
+    blocked: Boolean = false,
     onClick: () -> Unit,
 ) {
     Row(
@@ -960,8 +974,8 @@ private fun EntryRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val visual = entryVisual(entry)
-        val remoteEnabled = if (entry.isDir) nasFolderThumb else nasThumb
-        val showImage = showThumb && (!entry.isDir || (entry.kind == EntryKind.SMB && remoteEnabled))
+        val remoteEnabled = (if (entry.isDir) nasFolderThumb else nasThumb) && !blocked
+        val showImage = showThumb && !blocked && (!entry.isDir || (entry.kind == EntryKind.SMB && remoteEnabled))
         Box(
             modifier = Modifier
                 .size(width = 96.dp, height = 54.dp)
