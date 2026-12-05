@@ -853,13 +853,13 @@ private fun EntryCard(entry: Entry, showThumb: Boolean, onClick: () -> Unit) {
                     modifier = Modifier.fillMaxSize(),
                     fallbackIcon = visual.icon,
                     fallbackTint = visual.tint,
-                    iconSize = 34.dp,
+                    iconSize = 76.dp,
                 )
             } else {
                 Icon(
                     imageVector = visual.icon,
                     contentDescription = null,
-                    modifier = Modifier.size(if (entry.isDir) 44.dp else 34.dp),
+                    modifier = Modifier.size(if (entry.isDir) 88.dp else 76.dp),
                     tint = visual.tint,
                 )
             }
@@ -914,13 +914,13 @@ private fun EntryRow(entry: Entry, showThumb: Boolean, onClick: () -> Unit) {
                     modifier = Modifier.fillMaxSize(),
                     fallbackIcon = visual.icon,
                     fallbackTint = visual.tint,
-                    iconSize = 28.dp,
+                    iconSize = 44.dp,
                 )
             } else {
                 Icon(
                     imageVector = visual.icon,
                     contentDescription = null,
-                    modifier = Modifier.size(if (entry.isDir) 34.dp else 28.dp),
+                    modifier = Modifier.size(if (entry.isDir) 48.dp else 44.dp),
                     tint = visual.tint,
                 )
             }
