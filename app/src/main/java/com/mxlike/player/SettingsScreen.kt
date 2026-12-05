@@ -25,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -273,6 +274,65 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
                         },
                         enabled = thumbCount > 0,
                     ) { Text("清理") }
+                }
+            }
+            item {
+                var editing by remember { mutableStateOf(false) }
+                var draft by remember { mutableStateOf("") }
+                val rules = StringSetting.parse(settings.coverBlocklist.value)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("不显示封面的目录", fontSize = 15.sp)
+                        Text(
+                            if (rules.isEmpty()) {
+                                "一行一个文件夹名或路径片段（不区分大小写）。命中就只显示图标，不取帧、不读 NAS；浏览和播放不受影响"
+                            } else {
+                                "已设 " + rules.size + " 条：" + rules.take(3).joinToString("、") +
+                                    (if (rules.size > 3) " …" else "")
+                            },
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = {
+                        draft = settings.coverBlocklist.value
+                        editing = true
+                    }) { Text("编辑") }
+                }
+                if (editing) {
+                    AlertDialog(
+                        onDismissRequest = { editing = false },
+                        title = { Text("不显示封面的目录") },
+                        text = {
+                            Column {
+                                Text(
+                                    "一行一个，可以写文件夹名或路径片段，不区分大小写；命中的目录和它下面的文件都不取封面。",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = draft,
+                                    onValueChange = { draft = it },
+                                    modifier = Modifier.fillMaxWidth().height(150.dp),
+                                    textStyle = MaterialTheme.typography.bodySmall,
+                                    placeholder = { Text("例如：\n私人\npublic/备份", fontSize = 12.sp) },
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                settings.coverBlocklist.set(draft)
+                                editing = false
+                            }) { Text("保存") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { editing = false }) { Text("取消") }
+                        },
+                    )
                 }
             }
             item {
