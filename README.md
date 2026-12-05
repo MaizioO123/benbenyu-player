@@ -6,16 +6,18 @@
 
 更新日志见 [CHANGELOG.md](CHANGELOG.md)；发版流程与本机环境坑见 [RELEASING.md](RELEASING.md)。
 
-当前版本 **v0.9.23**：已能编译出可安装的 APK（`./gradlew :app:assembleDebug`）；NAS 浏览与播放均已在真机/模拟器实测通过。
-
+当前版本 **v0.9.24**：已能编译出可安装的 APK（`./gradlew :app:assembleDebug`）；NAS 浏览与播放均已在真机/模拟器实测通过。
 
 ## 截图
 
-| 本地 / 文件夹 / NAS 三标签 | 播放页 |
+| 本地视频（类型图标） | 播放页 |
 |---|---|
 | ![列表](docs/images/home.jpg) | ![播放页](docs/images/player.jpg) |
 
-![设置](docs/images/settings.jpg)
+| NAS 文件列表 | 设置 |
+|---|---|
+| ![NAS](docs/images/nas.jpg) | ![设置](docs/images/settings.jpg) |
+
 ## 内核选型
 
 片源需求决定内核：DTS/AC3/EAC3、RMVB/AVI/WMV、HEVC 10bit、ASS/SSA 特效字幕——ExoPlayer 覆盖不了，libVLC 能覆盖。杜比视界 libVLC 3.x 只能"能播"，色调映射不准（已确认不作为需求）。
@@ -123,7 +125,3 @@ JDK 17 + Android SDK Platform 35 + build-tools 35.0.0。Gradle 由 wrapper 提�
 - jcifs-ng 在 Android 上的运行时兼容性尚未真机验证，失败时的表现与降级方案见 `../docs/BUILD-REPORT.md` 6.1
 - 首次启动比 ExoPlayer 略慢，APK 体积大（libVLC native 库）
 - 尚无双指缩放、后台播放、通知栏控件
-
-## 许可证
-
-MIT，见 [LICENSE](LICENSE)。
