@@ -28,10 +28,15 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
@@ -223,6 +228,41 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                 )
+            }
+            item {
+                SwitchRow(
+                    title = "NAS 封面预览",
+                    subtitle = "进目录时为远端视频生成封面（首次读 NAS 几 MB，之后走缓存）；关掉只显示类型图标",
+                    checked = settings.nasThumbnails.value,
+                    onChange = { settings.nasThumbnails.set(it) },
+                )
+            }
+            item {
+                var thumbBytes by remember { mutableLongStateOf(0L) }
+                var thumbCount by remember { mutableIntStateOf(0) }
+                LaunchedEffect(settings.nasThumbnails.value) {
+                    thumbBytes = withContext(Dispatchers.IO) { NasThumbnails.cacheSizeBytes(context) }
+                    thumbCount = withContext(Dispatchers.IO) { NasThumbnails.cacheCount(context) }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "封面缓存 " + "%.1f".format(thumbBytes / 1048576f) + " MB / " + thumbCount + " 张",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = {
+                            NasThumbnails.clear(context)
+                            thumbBytes = 0L
+                            thumbCount = 0
+                        },
+                        enabled = thumbCount > 0,
+                    ) { Text("清理") }
+                }
             }
             item {
                 SwitchRow(
