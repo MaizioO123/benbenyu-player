@@ -28,6 +28,18 @@ data class Entry(
 /** 默认隐藏的条目：`.` 开头的隐藏项，以及系统/回收站留下的垃圾文件。 */
 private val JUNK_NAMES = setOf("thumbs.db", "desktop.ini")
 
+/**
+ * 视频扩展名。类型图标、播放队列、NAS 文件夹封面共用同一份，
+ * 免得出现「列表认它是视频、封面却不取帧」这种前后不一致。
+ */
+internal val VIDEO_EXTS = setOf(
+    "mp4", "mkv", "avi", "mov", "m4v", "ts", "m2ts", "mts", "wmv", "flv", "webm",
+    "rmvb", "rm", "mpg", "mpeg", "vob", "3gp", "ogv", "asf", "divx", "f4v",
+)
+
+internal fun isVideoName(name: String): Boolean =
+    name.substringAfterLast('.', "").lowercase() in VIDEO_EXTS
+
 fun isHiddenEntry(rawName: String): Boolean {
     val name = rawName.trimEnd('/')
     if (name.isEmpty()) return false
@@ -186,6 +198,37 @@ class FolderPrefs(context: Context) {
 
 // ---------- SMB ----------
 
+/**
+ * 列举一个 SMB 目录（[dirUrl] 可以不带结尾 `/`）。
+ *
+ * 抽成顶层函数是因为文件夹封面也要列举:取「目录里第一个视频」时不能为了拿个子项
+ * 就新建一整个 [SmbBrowser]（那样会另开一条 SMB 会话，认证信息也不在里面）。
+ */
+@Throws(Exception::class)
+fun listSmbDirectory(
+    dirUrl: String,
+    cifs: CIFSContext,
+    includeHidden: Boolean = false,
+): List<Entry> {
+    val base = if (dirUrl.endsWith("/")) dirUrl else "$dirUrl/"
+    val children = SmbFile(base, cifs).listFiles()
+    return children
+        .filter { includeHidden || !isHiddenEntry(it.name) }
+        .map { file ->
+            val name = file.name.trimEnd('/')
+            Entry(
+                name = name,
+                // 用父目录 + 文件名拼路径：SmbFile.getPath() 的语义在各版本间不一致
+                path = base + name,
+                isDir = file.isDirectory,
+                size = if (file.isDirectory) 0L else file.length(),
+                modified = runCatching { file.lastModified() }.getOrDefault(0L),
+                kind = EntryKind.SMB,
+            )
+        }
+        .sortedWith(compareByDescending<Entry> { it.isDir }.thenBy { it.name.lowercase() })
+}
+
 /** 用 jcifs-ng 只做目录列举；实际播放仍交给 libVLC 自带的 SMB 模块。 */
 class SmbBrowser {
 
@@ -225,24 +268,7 @@ class SmbBrowser {
     @Throws(Exception::class)
     fun list(url: String, includeHidden: Boolean = false): List<Entry> {
         val context = cifsContext ?: throw IllegalStateException("尚未连接")
-        val dirUrl = if (url.endsWith("/")) url else "$url/"
-        val dir = SmbFile(dirUrl, context)
-        val children = dir.listFiles()
-        return children
-            .filter { includeHidden || !isHiddenEntry(it.name) }
-            .map { file ->
-                val name = file.name.trimEnd('/')
-                Entry(
-                    name = name,
-                    // 用父目录 + 文件名拼路径：SmbFile.getPath() 的语义在各版本间不一致
-                    path = dirUrl + name,
-                    isDir = file.isDirectory,
-                    size = if (file.isDirectory) 0L else file.length(),
-                    modified = runCatching { file.lastModified() }.getOrDefault(0L),
-                    kind = EntryKind.SMB,
-                )
-            }
-            .sortedWith(compareByDescending<Entry> { it.isDir }.thenBy { it.name.lowercase() })
+        return listSmbDirectory(url, context, includeHidden)
     }
 
     fun parentOf(url: String): String? {
