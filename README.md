@@ -1,6 +1,6 @@
 # 笨笨鱼player
 
-自托管的 Android 视频播放器：模仿 MX Player 的手势与界面手感，主打本地 / NAS(SMB) 大文件播放。播放内核 **libVLC 3.6.2**，界面 Jetpack Compose。
+自托管的 Android 视频播放器：模仿 MX Player 的手势与界面手感，主打本地 / NAS(SMB) 大文件播放，也支持按地址直接播网络流。播放内核 **libVLC 3.6.2**，界面 Jetpack Compose。
 
 在线页面（截图 + 简介）：<https://maizioo123.github.io/benbenyu-player/>　·　下载：[Releases](https://github.com/MaizioO123/benbenyu-player/releases/latest)
 
@@ -12,13 +12,17 @@
 
 ## 截图
 
-| 本地视频（类型图标） | 播放页 |
+| NAS 目录（文件夹自动取帧当封面） | 播放页（外挂字幕 + 手势控制条） |
 |---|---|
-| ![列表](docs/images/home.jpg) | ![播放页](docs/images/player.jpg) |
+| ![NAS 目录](docs/images/home.jpg) | ![播放页](docs/images/player.jpg) |
 
-| NAS 文件列表 | 设置 |
+| 设置（9 个分类） | 播放设置（蓝色选中态） |
 |---|---|
-| ![NAS](docs/images/nas.jpg) | ![设置](docs/images/settings.jpg) |
+| ![设置](docs/images/settings.jpg) | ![播放设置](docs/images/settings-play.jpg) |
+
+| 网络播放（只填地址，不做目录浏览） |
+|---|
+| ![网络播放](docs/images/network.jpg) |
 
 ## 内核选型
 
@@ -49,7 +53,7 @@
 - 音轨切换（MKV 内封多音轨）
 - 字幕：内封字幕轨切换、关闭字幕、外挂字幕文件（本机）、**NAS 同目录字幕直接选**、同名自动挂载（`xxx.chs.ass` 这类后缀也认）、**GBK/Big5 字幕自动转 UTF-8**（不再乱码）、±0.5 秒时间轴微调
 - 倍速：0.25x–4.0x 连续滑杆 + 常用档位快捷键
-- 循环：关闭 / 单个循环（列表循环待播放列表落地）
+- 循环：关闭 / 单个循环 / 列表循环（配合播放列表使用）
 - 音画同步补偿：−500 ~ +500 ms 滑杆（设置页 + 播放页音轨弹窗快捷 ±50）；默认**只在蓝牙输出时生效**，换有线/外放自动归零
 - 通知栏 / 锁屏控制：MediaSession 驱动，支持播放暂停与前后 10 秒；耳机线控可用
 - 后台播放：默认切后台**暂停**；回到前台**自动接着播**（可在设置关掉）。想后台一直出声则打开「切后台继续播放」
@@ -74,7 +78,7 @@
 - 音频直通（S/PDIF / IEC61937）：接 HDMI/功放时把 DTS/AC3 原样输出（默认关，耳机/蓝牙下请关闭）
 - 音频焦点：来电或其他 App 抢焦点自动暂停、短暂打断后可自动续播、可压低音量（duck）；耳机拔出自动暂停
 - 硬解/软解可切换、网络缓冲可调（500 / 1500 / 3000 ms）
-- 设置页：手势（横滑秒数/左右互换/双击步长/长按倍速）、播放（前台自动续播/暂停保持亮屏/循环）、画面（默认比例/屏幕方向）、解码与网络、浏览（显示隐藏项）
+- 设置页：9 个分类的分级菜单（播放 / 画面 / 音频 / 字幕 / 封面与缓存 / 解码与网络 / 浏览 / 手势 / 诊断与关于），返回键先回分类列表
 - 沉浸式全屏、手势提示浮层
 - 播放进度记忆：续播点等 libVLC 解析完再定位；<3 秒不记；距结尾 30 秒内视为看完并清除
 - 播放失败会在界面顶部给出提示（编码不支持 / 文件损坏 / 网络中断）
@@ -97,21 +101,23 @@
 ```
 JDK 17 + Android SDK Platform 35 + build-tools 35.0.0。Gradle 由 wrapper 提供（8.9），不需要另装。
 
-产物：`app/build/outputs/apk/debug/app-debug.apk`（约 39 MB，仅 arm64-v8a，debug 签名）。
+产物：`app/build/outputs/apk/<flavor>/debug/`，`arm64` 与 `x86` 两个 flavor 各一个（约 39 / 42 MB，debug 签名）；`./gradlew :app:assembleArm64Debug` 只出平板用的那个。
 
 ## 状态
 
 当前 **v0.9.35**，逐版改动见 [CHANGELOG.md](CHANGELOG.md)。已完成的功能见上面「功能」一节，这里只列**还没做的**：
 
-- 双指缩放 / 平移（画面放大，MX 那种手势）
 - 锁屏儿童锁
-- FTP / WebDAV 源、投屏（DLNA / Chromecast）
-- 主题切换、列表多选批量操作
+- WebDAV / 目录浏览式 FTP 源（现在只能按地址播单个文件）
+- 投屏（DLNA / Chromecast）
+- 列表多选批量操作
+
+另有一些评估后**决定不做**的：双指缩放/平移、章节导航、播放统计面板、浅色主题（原因见交接文档）。
 
 ## 已知限制
 
 - SMB1 不支持（libsmb2 不实现）
 - 目录浏览用 jcifs-ng 单独列举，播放走 libVLC 自带 SMB 模块；两者凭据分开传递
-- jcifs-ng 在 Android 上的运行时兼容性尚未真机验证，失败时的表现与降级方案见 `../docs/BUILD-REPORT.md` 6.1
+- 目录列表（jcifs-ng）与播放（libVLC 自带 SMB 模块）是两条独立实现，同一份凭据要分别传
 - 首次启动比 ExoPlayer 略慢，APK 体积大（libVLC native 库）
 - 尚无双指缩放 / 平移（画面放大）；后台播放、通知栏与锁屏控件都**已支持**
