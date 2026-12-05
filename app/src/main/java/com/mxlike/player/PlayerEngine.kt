@@ -233,6 +233,22 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
 
     /** 心跳里的卡死检测：连续几次心跳位置没动。 */
     private var lastHeartbeatPos = -1L
+
+    /**
+     * 见过的最大总时长。SMB 上的 MP4（moov 在尾部）`mediaPlayer.length` 会来回跳，
+     * 实测同一个文件依次报过 3:04:41 / 2:04:44 / 2:42:22。取最大值可以让进度条和
+     * seek 钳制不被"变短"的时长带跑，也是判断 EndReached 是否误报的依据。
+     */
+    private var bestKnownDurationMs = 0L
+
+    /** libVLC 上一次报的原始时长，用来发现跳变（仅用于诊断日志）。 */
+    private var lastRawDurationMs = 0L
+
+    /** 最后已知的播放位置（heartbeat / seek 更新），用于从 Ended 状态恢复。 */
+    private var lastKnownPosMs = 0L
+
+    /** EndReached 误报的自动恢复次数，避免死循环。 */
+    private var bogusEndCount = 0
     private var stallTicks = 0
     private var stallRecoveryCount = 0
 
@@ -1040,6 +1056,10 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         stallRecoveryCount = 0
         lastHeartbeatPos = -1L
         lastSeekTargetMs = -1L
+        bestKnownDurationMs = 0L
+        lastRawDurationMs = 0L
+        lastKnownPosMs = 0L
+        bogusEndCount = 0
         clearAbLoop()
         externalAudioNames.clear()
         externalSubtitleNames.clear()
@@ -1371,6 +1391,27 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
     }
 
     private fun handleEndReached() {
+        val pos = currentPosition()
+        val total = duration()
+        // 离结尾还差一分钟以上就报 EndReached，几乎肯定是误报（SMB + MP4 上 length 会乱跳）。
+        // 这时不能当成"播完"：既不能清进度、跳下一集，也不能让播放器停在 Ended 状态
+        // （Ended 下 play() 是空操作，用户按播放键会毫无反应）。按"播放中断"重开回到原位置。
+        if (total > 0 && pos > 0 && pos < total - 60_000) {
+            Diagnostics.log(
+                "Event",
+                "EndReached 误报：pos=" + pos + "ms / 总长 " + total + "ms，按中断处理（第 " + (bogusEndCount + 1) + " 次）",
+            )
+            val source = currentSource
+            if (source != null && bogusEndCount < 2) {
+                bogusEndCount++
+                retryResumeMs = pos
+                notice = "播放中断，正在回到原位置"
+                start(source, null)
+            } else if (errorMessage == null) {
+                errorMessage = "播放反复中断：可以试试「改用软解重试」或重新打开视频"
+            }
+            return
+        }
         clearPosition()
         val mode = settings.loopMode.value
         when {
@@ -1394,7 +1435,9 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         val task = object : Runnable {
             override fun run() {
                 if (released || resumeApplied) return
-                val length = mediaPlayer.length
+                // 用 duration()（取见过的最大值）：SMB 上 length 会先报小再变大，
+                // 直接用 mediaPlayer.length 可能永远满足不了 length > resume，续播就落空。
+                val length = duration()
                 if (length > resume) {
                     mediaPlayer.time = resume
                     resumeApplied = true
@@ -1659,6 +1702,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             val pos = runCatching { mediaPlayer.time }.getOrDefault(0L)
             val stalled = pos > 0L && pos == lastHeartbeatPos
             lastHeartbeatPos = pos
+            if (pos > 0L) lastKnownPosMs = pos
             Diagnostics.log(
                 "Tick",
                 "pos=" + pos + "ms playing=true voutSeen=" + voutSeen +
@@ -1908,7 +1952,21 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
 
     fun currentPosition(): Long = if (released) 0L else mediaPlayer.time.coerceAtLeast(0L)
 
-    fun duration(): Long = if (released) 0L else mediaPlayer.length.coerceAtLeast(0L)
+    fun duration(): Long {
+        if (released) return 0L
+        val raw = runCatching { mediaPlayer.length }.getOrDefault(0L).coerceAtLeast(0L)
+        if (raw > 0 && lastRawDurationMs > 0 && kotlin.math.abs(raw - lastRawDurationMs) > 5_000) {
+            // 排查"跳到一半停了"这类问题：libVLC 报的总时长跳变会直接影响 seek 钳制与播完判断
+            Diagnostics.log(
+                "Duration",
+                "总时长跳变 " + formatDurationMs(lastRawDurationMs) + " → " + formatDurationMs(raw) +
+                    "（取最大值 " + formatDurationMs(maxOf(bestKnownDurationMs, raw)) + "）",
+            )
+        }
+        if (raw > 0) lastRawDurationMs = raw
+        if (raw > bestKnownDurationMs) bestKnownDurationMs = raw
+        return if (bestKnownDurationMs > 0) bestKnownDurationMs else raw
+    }
 
     fun isPlaying(): Boolean = !released && mediaPlayer.isPlaying
 
@@ -1918,6 +1976,25 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
     fun play() {
         if (released) return
         requestFocus()
+        val state = runCatching { mediaPlayer.playerState }.getOrNull()
+        if (state == IMedia.State.Ended) {
+            // libVLC 停在 Ended 状态时 play() 是空操作，用户会觉得"卡住了、点不动"。
+            // 这里改成重开当前媒体：正常播完的从头来，中途被打断的回到原位置。
+            val source = currentSource
+            val total = duration()
+            val nearEnd = total > 0 && lastKnownPosMs >= total - 5_000
+            val resumeAt = if (!nearEnd && lastKnownPosMs > 0) lastKnownPosMs else 0L
+            Diagnostics.log(
+                "Play",
+                "Ended 状态点播放：重开并定位到 " + formatDurationMs(resumeAt) +
+                    "（最后位置 " + formatDurationMs(lastKnownPosMs) + " / 总长 " + formatDurationMs(total) + "）",
+            )
+            if (source != null) {
+                retryResumeMs = resumeAt
+                start(source, null)
+                return
+            }
+        }
         mediaPlayer.play()
     }
 
@@ -1935,6 +2012,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             "跳到 " + formatDurationMs(target) + "（原 " + formatDurationMs(from) + "）pos=" + target,
         )
         lastSeekTargetMs = target
+        lastKnownPosMs = target
         lastSeekAtMs = SystemClock.elapsedRealtime()
         lastHeartbeatPos = -1L
         stallTicks = 0
