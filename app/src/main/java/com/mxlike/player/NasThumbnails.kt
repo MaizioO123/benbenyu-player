@@ -10,35 +10,110 @@ import jcifs.CIFSContext
 import jcifs.smb.SmbFile
 import jcifs.smb.SmbRandomAccessFile
 import java.io.File
-import java.util.concurrent.Semaphore
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.selects.select
 
 /**
- * NAS 视频封面。
+ * NAS 封面。
  *
  * libVLC 的 Java 绑定没有抓帧 API，所以走「系统解码器 + 自建 SMB 数据源」：
  * jcifs 的 [SmbRandomAccessFile] 提供随机读，包一层 [MediaDataSource] 交给
- * [MediaMetadataRetriever] 取帧。取帧位置策略照抄 MX：随机落在 10~30 秒，
- * 遇到黑帧按 duration/5 往后挪，最多试 5 次。
+ * [MediaMetadataRetriever] 取帧。取样点按片长百分比走，并用亮度标准差挑
+ * 「像正片」的一帧（详见 [grabFrame]）。
  *
- * 缓存分三层：内存 LruCache → 磁盘 JPEG（100MB LRU，30 天 TTL）→ 现场生成。
- * 失败项写 `.none` 标记，7 天内不再重试。
+ * 文件夹同样有封面：照 MX 的做法，用「目录里第一个视频」的帧当这个文件夹的图。
+ * 只额外读一到两个目录（本层没有视频时才往自然序第一个子目录里看一层），
+ * 不会在 NAS 上递归乱逛。
+ *
+ * 缓存分三层：内存 LruCache → 磁盘 JPEG（100MB LRU，90 天 TTL）→ 现场生成。
+ * 视频失败项写 `.none` 标记，7 天内不再重试；空文件夹只在本进程内记住，
+ * 因为用户随时可能往里放片。
  */
 object NasThumbnails {
 
     private const val DIR_NAME = "thumbs"
     private const val MAX_DISK_BYTES = 100L * 1024 * 1024
-    private const val TTL_MS = 30L * 24 * 3600 * 1000
+    private const val TTL_MS = 90L * 24 * 3600 * 1000
     private const val NEGATIVE_TTL_MS = 7L * 24 * 3600 * 1000
     private const val THUMB_W = 480
     private const val THUMB_H = 270
     private const val READ_AHEAD = 1024 * 1024
-    private const val TIMEOUT_MS = 8_000L
-    private const val CANDIDATES = 5
+    /**
+     * 取样比例，按顺序尝试：0.25 是「正片刚进入剧情」，0.45/0.65/0.8 是兜底，
+     * 0.12 放最后——那是 OP 刚结束、还常常挂着标题卡的位置。
+     */
+    private val SAMPLE_PCTS = floatArrayOf(0.25f, 0.45f, 0.65f, 0.80f, 0.12f)
 
-    /** 同时只跑 2 个取帧任务：MMR 很重，列表快速滚动时不能无限开线程。 */
-    private val slots = Semaphore(2)
+    /** 亮度标准差到 32 就算「有内容的画面」，不用再试下一个点。 */
+    private const val GOOD_SCORE = 32
+    private const val RENDER_TIMEOUT_MS = 40_000L
+
+    /**
+     * 取帧工位数量：MMR 很重，同时最多跑 2 个。
+     *
+     * 这里曾经用「信号量 + 排队 10~20 秒」实现，结果在一个 91 个文件夹的目录里
+     * 两趟只出 27 张、日志里 190 次排队超时——因为排队的协程会一直阻塞着 IO 线程，
+     * 而滚走的卡片又不可能被唤醒。现在改成真·挂起队列：
+     * 工位是固定线程，请求是挂起的 [CompletableDeferred]，卡片滚走就取消请求、
+     * 队列里没开始的直接丢掉，既不白读 NAS，也不会互相饿死。
+     */
+    private const val WORKERS = 2
+
+    /** 一次预热最多排多少张：500 个条目的目录不该全量预读。 */
+    private const val WARM_LIMIT = 120
+
+    /** 找「第一个视频」时最多往下几层（BDMV/STREAM 这类结构要三层）。 */
+    private const val FIND_MAX_DEPTH = 3
+
+    /** 找视频时最多列举几个目录，避免在大目录里乱翻。 */
+    private const val FIND_BUDGET = 8
+
+    private class Req(
+        val context: Context,
+        val entry: Entry,
+        val cifs: CIFSContext,
+        val result: CompletableDeferred<Bitmap?>,
+        /** 0 = 界面正在等的（永不作废）；非 0 = 目录预热，换目录就整批作废。 */
+        val scope: Long = 0L,
+    )
+
+    /** 界面正在等的请求（优先级高）。 */
+    private val queue = Channel<Req>(Channel.UNLIMITED)
+
+    /** 目录预热请求：进目录时把整列排进来，慢慢补，可见项会插到前面。 */
+    private val warmQueue = Channel<Req>(Channel.UNLIMITED)
+
+    /**
+     * 当前预热的批次号。换目录 / 断开连接时 +1，
+     * 旧批次还没开工的请求直接丢掉——不会在用户已经离开的目录上继续读 NAS。
+     */
+    @Volatile private var warmScope = 0L
+    private val warmSeq = AtomicLong(0L)
+
+    /** 正在处理的 key → 等待结果（同一张图被重复请求时复用同一个 Deferred）。 */
+    private val pending = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
+
+    private val poolStarted = AtomicBoolean(false)
+
+    /**
+     * 卡住的解码看门狗。
+     *
+     * MediaMetadataRetriever 遇到解不了的文件（模拟器上的 10bit HEVC 就是）
+     * 可能一直不返回。超时就放弃这一项，并补一个工位，免得一个坏文件把整条队列拖死。
+     */
+    private val watchdog = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "thumb-watchdog").apply { isDaemon = true }
+    }
+
+    /** 本会话里放弃过的 key（卡住或解不出帧），避免反复排同一个坑。 */
+    private val skipped = HashSet<String>()
 
     private val memory = object : LruCache<String, Bitmap>(32) {}
 
@@ -76,78 +151,300 @@ object NasThumbnails {
         memory.get(key(entry)) != null || File(dir(context), fileName(entry) + ".jpg").exists()
 
     /**
-     * 取封面。**阻塞**，必须在 IO 线程调用；拿不到就返回 null（调用方回退类型图标）。
-     * 只对 SMB 视频生效。
+     * 取封面（视频取自己的帧，文件夹取里面第一个视频的帧）。
+     *
+     * **挂起**，可以直接在界面协程里等：真正的重活由后台工位线程按队列做。
+     * 卡片滚出屏幕时协程被取消 → 请求跟着作废，排在队里的直接丢掉，不白读 NAS。
+     * 拿不到就返回 null（调用方回退类型图标）。只对 SMB 条目生效。
      */
-    fun load(context: Context, entry: Entry, cifs: CIFSContext?): Bitmap? {
-        if (entry.isDir || entry.kind != EntryKind.SMB) return null
+    suspend fun load(context: Context, entry: Entry, cifs: CIFSContext?): Bitmap? {
+        if (entry.kind != EntryKind.SMB) return null
         cached(context, entry)?.let { return it }
         val k = key(entry)
-        if (negative.contains(k)) return null
+        if (negative.contains(k) || skipped.contains(k)) return null
         if (cifs == null) return null
-        // 并发满了就排队等（最多 10 秒）：可见项要都能轮到，不能直接放弃
-        if (!slots.tryAcquire(10, TimeUnit.SECONDS)) return null
+        ensurePool()
+        // 同一张图可能被重复请求（重组、返回上一级），共用一次读取
+        val result = pending.computeIfAbsent(k) { CompletableDeferred() }
+        queue.trySend(Req(context, entry, cifs, result))
+        return try {
+            result.await()
+        } finally {
+            // 界面已经不关心了：取消这次请求，工位在开始干活前会跳过它
+            if (!result.isCompleted) {
+                result.cancel()
+                pending.remove(k, result)
+            }
+        }
+    }
+
+    /** 起工位线程（只起一次；看门狗放弃一个卡住的工位后会再补一个）。 */
+    private fun ensurePool() {
+        if (poolStarted.compareAndSet(false, true)) {
+            repeat(WORKERS) { spawnWorker() }
+        }
+    }
+
+    /**
+     * 目录预热：把整个目录的封面排进后台队列。
+     *
+     * 为什么需要它：取一张要 2~12 秒（机械盘 seek + SMB 往返），而用户在一屏上
+     * 通常只停留几秒。只按「可见」触发的话，一个 91 个文件夹的目录滚一遍也就能出十几张。
+     * 排进预热队列后，界面看到哪就先出哪张，其余的慢慢补齐，下次进来走缓存。
+     *
+     * @param entries 当前目录的条目（已在界面里排好序）
+     */
+    fun warmUp(context: Context, entries: List<Entry>, cifs: CIFSContext?) {
+        if (cifs == null || entries.isEmpty()) return
+        ensurePool()
+        val scope = warmSeq.incrementAndGet()
+        warmScope = scope
+        var queued = 0
+        for (entry in entries) {
+            if (entry.kind != EntryKind.SMB) continue
+            if (!entry.isDir && !isVideoName(entry.name)) continue   // 字幕/iso/torrent 取不了帧
+            if (queued >= WARM_LIMIT) break
+            val k = key(entry)
+            if (negative.contains(k) || skipped.contains(k)) continue
+            if (hasCache(context, entry)) continue
+            var created = false
+            val result = pending.computeIfAbsent(k) {
+                created = true
+                CompletableDeferred()
+            }
+            if (!created) continue          // 界面上已经在要这张了，别重复排
+            if (warmQueue.trySend(Req(context, entry, cifs, result, scope)).isSuccess) queued++
+        }
+        if (queued > 0) Diagnostics.log("Thumb", "预热 " + queued + " 张（" + (entries.firstOrNull()?.path ?: "") + "）")
+    }
+
+    /** 离开目录 / 断开 NAS：作废还没开始的预热请求。 */
+    fun cancelWarmUp() {
+        warmScope = warmSeq.incrementAndGet()
+    }
+
+    private fun spawnWorker() {
+        Thread({
+            while (true) {
+                handle(nextRequest())
+            }
+        }, "thumb-worker").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    /** 先取界面在等的，再取预热的；两个都空就阻塞等任意一个有。 */
+    private fun nextRequest(): Req {
+        queue.tryReceive().getOrNull()?.let { return it }
+        warmQueue.tryReceive().getOrNull()?.let { return it }
+        return runBlocking {
+            select {
+                queue.onReceive { it }
+                warmQueue.onReceive { it }
+            }
+        }
+    }
+
+    private fun handle(req: Req) {
+        val k = key(req.entry)
+        try {
+            // 卡片滚走了（请求被取消）或已经换了目录：别再读 NAS 了
+            if (!req.result.isActive) return
+            if (req.scope != 0L && req.scope != warmScope) return
+            req.result.complete(produce(req))
+        } catch (t: Throwable) {
+            Diagnostics.log("Thumb", "取封面异常 " + req.entry.name + "：" + (t.message ?: t.javaClass.simpleName))
+            req.result.complete(null)
+        } finally {
+            pending.remove(k, req.result)
+        }
+    }
+
+    /** 工位线程里的实际取图：缓存 → 找视频 → 取帧。 */
+    private fun produce(req: Req): Bitmap? {
+        val entry = req.entry
+        val cifs = req.cifs
+        cached(req.context, entry)?.let { return it }
+        val k = key(entry)
+        val settled = AtomicBoolean(false)
+        val guard = watchdog.schedule({
+            if (settled.compareAndSet(false, true)) {
+                skipped.add(k)
+                spawnWorker()     // 这个工位大概率卡死了，补一个顶上
+                Diagnostics.log("Thumb", "取封面超时（" + RENDER_TIMEOUT_MS / 1000 + "s），跳过：" + entry.name)
+            }
+        }, RENDER_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        return try {
+            val media = if (entry.isDir) firstVideoIn(entry, cifs) else entry
+            if (media == null) {
+                Diagnostics.log("Thumb", "文件夹里没有视频：" + entry.name)
+                markNegative(req.context, entry, persist = false)
+                null
+            } else {
+                render(req.context, cacheEntry = entry, media = media, cifs = cifs)
+            }
+        } finally {
+            guard.cancel(false)
+            settled.set(true)
+        }
+    }
+
+    /**
+     * 目录里的「第一个视频」。
+     *
+     * 先看本层；本层没有视频才往下找：按自然序进子目录，最多 [FIND_MAX_DEPTH] 层、
+     * 总共只列举 [FIND_BUDGET] 个目录。这样 `剧名/Season 01/ep01.mkv`、
+     * `电影/BDMV/STREAM/00001.m2ts` 这种结构都有封面，又不会在 NAS 上无限递归。
+     */
+    private fun firstVideoIn(dir: Entry, cifs: CIFSContext): Entry? {
+        val direct = videosIn(dir, cifs)
+        if (direct.isNotEmpty()) return direct.first()
+        return descend(dir, cifs, 0, intArrayOf(FIND_BUDGET))
+    }
+
+    private fun descend(dir: Entry, cifs: CIFSContext, depth: Int, budget: IntArray): Entry? {
+        if (depth >= FIND_MAX_DEPTH) return null
+        val subs = runCatching { listSmbDirectory(dir.path, cifs) }
+            .getOrNull()
+            ?.filter { it.isDir }
+            ?.sortedWith(NATURAL_ORDER)
+            ?: return null
+        for (sub in subs) {
+            if (budget[0] <= 0) return null
+            budget[0]--
+            val videos = videosIn(sub, cifs)
+            if (videos.isNotEmpty()) return videos.first()
+            descend(sub, cifs, depth + 1, budget)?.let { return it }
+        }
+        return null
+    }
+
+    private fun videosIn(dir: Entry, cifs: CIFSContext): List<Entry> =
+        runCatching { listSmbDirectory(dir.path, cifs) }
+            .getOrNull()
+            ?.filter { !it.isDir && isVideoName(it.name) }
+            ?.sortedWith(featureOrder(dir.name))
+            .orEmpty()
+
+    /** 取帧：把 [media] 的帧存到 [cacheEntry] 的缓存槽里（文件夹复用它里面视频的帧）。 */
+    private fun render(
+        context: Context,
+        cacheEntry: Entry,
+        media: Entry,
+        cifs: CIFSContext,
+    ): Bitmap? {
         val started = System.currentTimeMillis()
         var source: SmbDataSource? = null
         var retriever: MediaMetadataRetriever? = null
         return try {
-            source = SmbDataSource(entry.path, cifs)
+            source = SmbDataSource(media.path, cifs)
             retriever = MediaMetadataRetriever()
             retriever.setDataSource(source)
             val durationMs = retriever
                 .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull() ?: 0L
             if (durationMs <= 0) {
-                markNegative(context, entry)
+                markNegative(context, cacheEntry, persist = !cacheEntry.isDir)
                 null
             } else {
-                val bitmap = grabFrame(retriever, entry, durationMs)
+                val bitmap = grabFrame(retriever, media, durationMs)
                 if (bitmap != null) {
-                    memory.put(k, bitmap)
-                    storeDisk(context, entry, bitmap)
+                    memory.put(key(cacheEntry), bitmap)
+                    storeDisk(context, cacheEntry, bitmap)
                     Diagnostics.log(
                         "Thumb",
-                        "生成封面 " + entry.name + " 用时 " + (System.currentTimeMillis() - started) + "ms",
+                        (if (cacheEntry.isDir) "文件夹封面 " + cacheEntry.name + " ← " else "生成封面 ") +
+                            media.name + " 用时 " + (System.currentTimeMillis() - started) + "ms",
                     )
                 } else {
-                    markNegative(context, entry)
+                    Diagnostics.log("Thumb", "解不出可用的帧，先用图标：" + media.name)
+                    markNegative(context, cacheEntry, persist = !cacheEntry.isDir)
                 }
                 bitmap
             }
         } catch (t: Throwable) {
-            Diagnostics.log("Thumb", "取封面失败 " + entry.name + "：" + (t.message ?: t.javaClass.simpleName))
-            markNegative(context, entry)
+            Diagnostics.log(
+                "Thumb",
+                "取封面失败 " + media.name + "：" + (t.message ?: t.javaClass.simpleName),
+            )
+            markNegative(context, cacheEntry, persist = !cacheEntry.isDir)
             null
         } finally {
             runCatching { retriever?.release() }
             runCatching { source?.close() }
-            slots.release()
         }
     }
 
     /**
-     * 依次尝试若干个时间点，跳过几乎全黑的帧（片头黑场、淡入）。
-     * 第一个点用路径哈希决定，保证同一部片每次取到同一帧、缓存稳定。
+     * 取样点按**片长百分比**走，而不是固定「10~30 秒」。
+     *
+     * 固定秒数等于永远落在开头：动画前 1~2 分钟是 OP、标题卡、赞助商，实拍片前 1 分钟是
+     * 厂标和台标（截图里 BLAME! 取到 NETFLIX 台标就是这么来的）。按比例从 25% 起取，
+     * 基本都落在正片里；第一张就"有内容"时直接用，省掉多余的解码。
+     *
+     * 路径哈希只用来加一点点抖动（同一部片每次还是同一帧，缓存稳定）。
      */
-    private fun grabFrame(retriever: MediaMetadataRetriever, entry: Entry, durationMs: Long): Bitmap? {
-        val base = (10_000L + abs(entry.path.hashCode()) % 20_000L).coerceAtMost(durationMs / 3)
-        val step = (durationMs / 5).coerceAtMost(10_000L)
-        var t = base
+    private fun grabFrame(retriever: MediaMetadataRetriever, media: Entry, durationMs: Long): Bitmap? {
+        val jitter = (abs(media.path.hashCode()) % 41) / 1000f        // 0~4%
         var best: Bitmap? = null
-        for (i in 0 until CANDIDATES) {
+        var bestScore = Int.MIN_VALUE
+        val trace = StringBuilder()
+        for (base in SAMPLE_PCTS) {
+            val pct = (base + jitter).coerceAtMost(0.9f)
+            val t = (durationMs * pct).toLong().coerceAtLeast(1_000L)
             val frame = runCatching {
                 retriever.getFrameAtTime(t * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-            }.getOrNull()
-            if (frame == null) {
-                t += step
-                continue
-            }
+            }.getOrNull() ?: continue
             val scaled = scale(frame)
-            if (!isTooDark(scaled)) return scaled
-            if (best == null) best = scaled
-            t += step
+            val score = contentScore(scaled)
+            trace.append((pct * 100).toInt()).append('%').append('=').append(score).append(' ')
+            if (score >= GOOD_SCORE) {
+                Diagnostics.log("Thumb", "取样 " + media.name + " → " + trace)
+                return scaled
+            }
+            if (score > bestScore) {
+                bestScore = score
+                best = scaled
+            }
         }
-        return best   // 全是黑帧就用第一张，总比没有强
+        Diagnostics.log("Thumb", "取样都不理想（" + bestScore + "）：" + media.name + " → " + trace)
+        return best   // 实在都不理想（黑场、纯色卡）也留一张，总比图标强
+    }
+
+    /**
+     * 「像不像正片画面」的粗略打分：亮度标准差越大，细节越多。
+     *
+     * 台标/标题卡的特征是**大片纯色**——黑底白字、白底 logo，标准差都很小；
+     * 再加一条：极暗或极亮整体扣分。这里只做 24×14 个采样点，开销可以忽略。
+     */
+    private fun contentScore(bitmap: Bitmap): Int {
+        val cols = 24
+        val rows = 14
+        var sum = 0L
+        var sumSq = 0L
+        var n = 0
+        for (r in 0 until rows) {
+            val y = ((bitmap.height * (r + 0.5f)) / rows).toInt().coerceIn(0, bitmap.height - 1)
+            for (c in 0 until cols) {
+                val x = ((bitmap.width * (c + 0.5f)) / cols).toInt().coerceIn(0, bitmap.width - 1)
+                val p = bitmap.getPixel(x, y)
+                val luma = ((p shr 16 and 0xFF) * 299 + (p shr 8 and 0xFF) * 587 + (p and 0xFF) * 114) / 1000
+                sum += luma
+                sumSq += luma.toLong() * luma
+                n++
+            }
+        }
+        if (n == 0) return -1000
+        val mean = sum / n
+        val variance = (sumSq / n - mean.toDouble() * mean).coerceAtLeast(0.0)
+        val sd = kotlin.math.sqrt(variance).toInt()
+        val penalty = when {
+            mean < 20 -> 200      // 黑场
+            mean > 236 -> 60      // 纯白字幕卡
+            else -> 0
+        }
+        return sd - penalty
     }
 
     private fun scale(source: Bitmap): Bitmap {
@@ -155,27 +452,6 @@ object NasThumbnails {
         val h = (source.height.toFloat() * w / source.width).toInt().coerceAtLeast(1)
         return runCatching { Bitmap.createScaledBitmap(source, w, h.coerceAtMost(THUMB_H * 2), true) }
             .getOrDefault(source)
-    }
-
-    /** 采样 8x8 个点判断是不是黑场。 */
-    private fun isTooDark(bitmap: Bitmap): Boolean {
-        var sum = 0L
-        var count = 0
-        val stepX = (bitmap.width / 8).coerceAtLeast(1)
-        val stepY = (bitmap.height / 8).coerceAtLeast(1)
-        var y = stepY / 2
-        while (y < bitmap.height) {
-            var x = stepX / 2
-            while (x < bitmap.width) {
-                val c = bitmap.getPixel(x, y)
-                sum += (c shr 16 and 0xFF) + (c shr 8 and 0xFF) + (c and 0xFF)
-                count++
-                x += stepX
-            }
-            y += stepY
-        }
-        if (count == 0) return true
-        return sum / (count * 3) < 18      // 平均亮度低于 18/255 视为黑场
     }
 
     private fun storeDisk(context: Context, entry: Entry, bitmap: Bitmap) {
@@ -191,12 +467,17 @@ object NasThumbnails {
         runCatching { trim(context) }
     }
 
-    private fun markNegative(context: Context, entry: Entry) {
+    /**
+     * [persist] = false 只在本进程内记一笔：空文件夹随时可能被放进新片，
+     * 不该让它 7 天没有封面。
+     */
+    private fun markNegative(context: Context, entry: Entry, persist: Boolean = true) {
         negative.add(key(entry))
+        if (!persist) return
         runCatching { File(dir(context), fileName(entry) + ".none").writeText("") }
     }
 
-    /** 超过 100MB 或超过 30 天没访问的文件会被清掉。 */
+    /** 超过 100MB 或超过 90 天没访问的文件会被清掉。 */
     private fun trim(context: Context) {
         val files = dir(context).listFiles() ?: return
         val now = System.currentTimeMillis()
@@ -228,11 +509,65 @@ object NasThumbnails {
         dir(context).listFiles()?.count { it.name.endsWith(".jpg") } ?: 0
 
     fun clear(context: Context) {
+        // 先把还在排队的请求作废，免得清完又被写回去
+        cancelWarmUp()
+        pending.values.forEach { it.cancel() }
+        pending.clear()
         dir(context).listFiles()?.forEach { it.delete() }
         memory.evictAll()
         negative.clear()
+        skipped.clear()
     }
 }
+
+/** EP2 排在 EP10 前面：文件夹封面要稳定地落在「第 1 集」。 */
+private val NATURAL_ORDER = compareBy<Entry>({ Playlist.naturalKey(it.name) }, { it.name.lowercase() })
+
+/**
+ * 挑「正片」用的顺序：与文件夹名重合越多越像正片，带集数的再靠前，
+ * CM / NC / PV / 预告 这些特典和几十 MB 的小片子往后放，最后才按自然序。
+ *
+ * `[FLsnow][Prisma-Illya_Sekka][CMs]` 那种是纯自然序排到了前面；
+ * `The.Martian.../RARBG.com.mp4` 这种是目录里混进了发布组的广告片。
+ */
+private fun featureOrder(folderName: String): Comparator<Entry> = compareBy(
+    { featureRank(it, folderName) },
+    { Playlist.naturalKey(it.name) },
+    { it.name.lowercase() },
+)
+
+private fun featureRank(entry: Entry, folderName: String): Int {
+    val base = entry.name.substringBeforeLast('.', entry.name).lowercase()
+    var rank = 0
+    rank -= 20 * nameOverlap(folderName, base)          // 和目录名重合的词越多越像正片
+    if (Playlist.numberIn(entry.name) != null) rank -= 60
+    if (isExtra(base)) rank += 80
+    // 几十 MB 以下的多半是广告/花絮，除非目录里只有它
+    if (entry.size in 1 until 20L * 1024 * 1024) rank += 40
+    return rank
+}
+
+/** 目录名里 ≥4 字符的词，有几个出现在候选文件名里。 */
+private fun nameOverlap(folderName: String, base: String): Int {
+    val tokens = folderName.lowercase()
+        .split(NON_WORD)
+        .filter { it.length >= 4 && it.any { c -> !c.isDigit() } }
+        .distinct()
+    if (tokens.isEmpty()) return 0
+    return tokens.count { it in base }.coerceAtMost(8)
+}
+
+private val NON_WORD = Regex("[^\\p{L}\\p{N}]+")
+
+/** 被括号/横线/下划线包住的特典标记；必须独立成词，免得误伤 EDENS ZERO 这类标题。 */
+private val EXTRA_TOKEN = Regex(
+    """[\[\(（【\-_ .](cms?|ncop|nced|nc|pvs?|pv|previews?|teasers?|trailers?|samples?|menus?|credits?|sps?|op|ed)[\]\)）】\-_ .]"""
+)
+
+private val EXTRA_CJK = listOf("预告", "花絮", "特典", "片头", "片尾", "菜单", "字幕组招募")
+
+private fun isExtra(baseName: String): Boolean =
+    EXTRA_TOKEN.containsMatchIn(baseName) || EXTRA_CJK.any { it in baseName }
 
 /**
  * 用 jcifs 的随机读实现 [MediaDataSource]。
