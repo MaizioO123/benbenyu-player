@@ -15,11 +15,21 @@ android {
         applicationId = "com.mxlike.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 55
-        versionName = "0.9.26"
+        versionCode = 56
+        versionName = "0.9.27"
+    }
 
-        ndk {
-            abiFilters += listOf("arm64-v8a")
+    // 按 ABI 出两个独立的包：arm64 给平板/手机，x86_64 给模拟器和 x86 设备（如 WSA）。
+    // 不打成合成包是为了体积：libVLC 每个 ABI 约 40MB，合成后接近 80MB。
+    flavorDimensions += "abi"
+    productFlavors {
+        create("arm64") {
+            dimension = "abi"
+            ndk { abiFilters += listOf("arm64-v8a") }
+        }
+        create("x86") {
+            dimension = "abi"
+            ndk { abiFilters += listOf("x86_64") }
         }
     }
 
