@@ -15,8 +15,8 @@ android {
         applicationId = "com.mxlike.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 52
-        versionName = "0.9.23"
+        versionCode = 53
+        versionName = "0.9.24"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
