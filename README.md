@@ -6,7 +6,9 @@
 
 更新日志见 [CHANGELOG.md](CHANGELOG.md)；发版流程与本机环境坑见 [RELEASING.md](RELEASING.md)。
 
-当前版本 **v0.9.24**：已能编译出可安装的 APK（`./gradlew :app:assembleDebug`）；NAS 浏览与播放均已在真机/模拟器实测通过。
+支持 **arm64-v8a**（手机/平板）与 **x86_64**（模拟器、WSA 等）两种 ABI，Release 里提供两个独立安装包。
+
+当前版本 **v0.9.27**：已能编译出可安装的 APK（`./gradlew :app:assembleDebug`）；NAS 浏览与播放均已在真机/模拟器实测通过。
 
 ## 截图
 
