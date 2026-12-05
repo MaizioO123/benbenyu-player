@@ -93,7 +93,7 @@ robocopy 'C:\Users\starc\Documents\mxlike-handoff\mxlike' $stage /E `
 
 - **不要把 `keystore/`、`keystore.properties`、`local.properties` 带进去**
 - 文档里的 NAS 地址/账号/密码必须换成占位符再上传（用 `Select-String` 自查一遍）
-- 上传前顺手 `Get-ChildItem -Recurse -File | Select-String "ZSwljk|<密码>|192\.168\."` 确认零命中
+- 上传前顺手 `Get-ChildItem -Recurse -File | Select-String "<真实密码片段>|<密码>|192\.168\."` 确认零命中
 
 ### 4.2 用 Contents API 逐个 PUT
 
