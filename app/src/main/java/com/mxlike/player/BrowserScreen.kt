@@ -221,7 +221,13 @@ fun BrowserScreen(
             }
             .onFailure {
                 nasEntries = emptyList()
-                nasError = smbErrorMessage(it)
+                val message = smbErrorMessage(it)
+                nasError = message
+                // 认证失败说明存着的密码不对：清掉，免得下次重连又踩同一个坑
+                if (message.startsWith("认证失败")) {
+                    engine.clearSavedPassword()
+                    password = ""
+                }
             }
         nasLoading = false
     }
@@ -553,6 +559,7 @@ fun BrowserScreen(
                                         } else {
                                             connected = true
                                             nasError = null
+                                            engine.rememberNasPassword(user, password)
                                             currentUrl =
                                                 if (serverUrl.endsWith("/")) serverUrl else "$serverUrl/"
                                             nasRoot = currentUrl.trimEnd('/')
@@ -632,7 +639,9 @@ fun BrowserScreen(
                         EntryCollection(
                             entries = nasEntries,
                             gridMode = gridMode,
-                            showThumb = false,
+                            showThumb = true,
+                            browser = browser,
+                            nasThumb = settings.nasThumbnails.value,
                             onClick = { entry ->
                                 if (entry.isDir) {
                                     currentUrl =
@@ -796,6 +805,8 @@ private fun EntryCollection(
     entries: List<Entry>,
     gridMode: Boolean,
     showThumb: Boolean = true,
+    browser: SmbBrowser? = null,
+    nasThumb: Boolean = true,
     onClick: (Entry) -> Unit,
 ) {
     if (entries.isEmpty()) {
@@ -813,7 +824,7 @@ private fun EntryCollection(
             modifier = Modifier.fillMaxSize(),
         ) {
             items(entries) { entry ->
-                EntryCard(entry = entry, showThumb = showThumb, onClick = { onClick(entry) })
+                EntryCard(entry = entry, showThumb = showThumb, browser = browser, nasThumb = nasThumb, onClick = { onClick(entry) })
             }
         }
     } else {
@@ -822,14 +833,20 @@ private fun EntryCollection(
             modifier = Modifier.fillMaxSize(),
         ) {
             items(entries) { entry ->
-                EntryRow(entry = entry, showThumb = showThumb, onClick = { onClick(entry) })
+                EntryRow(entry = entry, showThumb = showThumb, browser = browser, nasThumb = nasThumb, onClick = { onClick(entry) })
             }
         }
     }
 }
 
 @Composable
-private fun EntryCard(entry: Entry, showThumb: Boolean, onClick: () -> Unit) {
+private fun EntryCard(
+    entry: Entry,
+    showThumb: Boolean,
+    browser: SmbBrowser? = null,
+    nasThumb: Boolean = true,
+    onClick: () -> Unit,
+) {
     Column(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
@@ -848,8 +865,10 @@ private fun EntryCard(entry: Entry, showThumb: Boolean, onClick: () -> Unit) {
             contentAlignment = Alignment.Center,
         ) {
             if (showThumb && !entry.isDir) {
-                VideoThumb(
-                    path = entry.path,
+                EntryThumb(
+                    entry = entry,
+                    browser = browser,
+                    nasThumb = nasThumb,
                     modifier = Modifier.fillMaxSize(),
                     fallbackIcon = visual.icon,
                     fallbackTint = visual.tint,
@@ -891,7 +910,13 @@ private fun EntryCard(entry: Entry, showThumb: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun EntryRow(entry: Entry, showThumb: Boolean, onClick: () -> Unit) {
+private fun EntryRow(
+    entry: Entry,
+    showThumb: Boolean,
+    browser: SmbBrowser? = null,
+    nasThumb: Boolean = true,
+    onClick: () -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -909,8 +934,10 @@ private fun EntryRow(entry: Entry, showThumb: Boolean, onClick: () -> Unit) {
             contentAlignment = Alignment.Center,
         ) {
             if (showThumb && !entry.isDir) {
-                VideoThumb(
-                    path = entry.path,
+                EntryThumb(
+                    entry = entry,
+                    browser = browser,
+                    nasThumb = nasThumb,
                     modifier = Modifier.fillMaxSize(),
                     fallbackIcon = visual.icon,
                     fallbackTint = visual.tint,
@@ -1021,19 +1048,39 @@ private fun entryMeta(entry: Entry): String {
     return parts.joinToString(" · ")
 }
 
-/** 视频缩略图：API 29+ 用 ContentResolver.loadThumbnail，失败就退回图标。 */
+/**
+ * 列表里的缩略图。
+ *
+ * - 本地 / SAF：走系统 `ContentResolver.loadThumbnail`（[ThumbCache]）
+ * - NAS(SMB)：走 [NasThumbnails]（jcifs 随机读 + MediaMetadataRetriever 取帧），
+ *   没取到或没打开开关就显示类型图标
+ */
 @Composable
-private fun VideoThumb(
-    path: String,
+private fun EntryThumb(
+    entry: Entry,
+    browser: SmbBrowser?,
+    nasThumb: Boolean,
     modifier: Modifier,
     fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector = Icons.Filled.Movie,
     fallbackTint: Color = Color(0xFF6B7684),
     iconSize: androidx.compose.ui.unit.Dp = 24.dp,
 ) {
     val context = LocalContext.current
-    var bitmap by remember(path) { mutableStateOf(ThumbCache.get(path)) }
-    LaunchedEffect(path) {
-        if (bitmap == null) {
+    val path = entry.path
+    val isSmb = entry.kind == EntryKind.SMB
+
+    var bitmap by remember(path) {
+        mutableStateOf(
+            if (isSmb) NasThumbnails.cached(context, entry)?.asImageBitmap() else ThumbCache.get(path)
+        )
+    }
+    LaunchedEffect(path, nasThumb) {
+        if (bitmap != null) return@LaunchedEffect
+        if (isSmb) {
+            if (!nasThumb) return@LaunchedEffect
+            val cifs = browser?.cifs()
+            bitmap = withContext(Dispatchers.IO) { NasThumbnails.load(context, entry, cifs) }?.asImageBitmap()
+        } else {
             bitmap = withContext(Dispatchers.IO) { ThumbCache.load(context, path) }
         }
     }
