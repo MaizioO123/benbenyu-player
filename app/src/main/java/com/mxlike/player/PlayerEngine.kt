@@ -117,6 +117,82 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
 
     private var currentSource: String? = null
 
+    /**
+     * 这次播放的 NAS 原始路径（`smb://host/share/dir/file.ext`，不带凭据、未编码）。
+     * 「选同目录字幕」靠它去列目录，非 NAS 播放时为 null。
+     */
+    private var currentSmbPath: String? = null
+    private var smbUser: String = ""
+    private var smbPassword: String = ""
+
+    /** 当前播的是不是 NAS 片源（决定字幕菜单里要不要显示「选本目录字幕」）。 */
+    val hasSmbSource: Boolean get() = currentSmbPath != null
+
+    /** 「选同目录字幕」列表里的一项。 */
+    data class NearbySubtitle(val name: String, val path: String, val folder: String)
+
+    /**
+     * 列出当前 NAS 视频所在目录（以及它下面一层的子目录）里的字幕文件。
+     *
+     * 阻塞调用，必须在 IO 线程跑。只读一两个目录，不会在 NAS 上乱翻。
+     */
+    fun listNearbySubtitles(): List<NearbySubtitle> {
+        val filePath = currentSmbPath ?: return emptyList()
+        val user = smbUser
+        val pass = smbPassword
+        val cifs = runCatching {
+            val base = jcifs.context.BaseContext(jcifs.config.PropertyConfiguration(java.util.Properties()))
+            if (user.isBlank()) base
+            else base.withCredentials(jcifs.smb.NtlmPasswordAuthenticator("", user, pass))
+        }.getOrNull() ?: return emptyList()
+
+        val result = mutableListOf<NearbySubtitle>()
+        val visited = mutableSetOf<String>()
+
+        fun scan(directory: String, depth: Int) {
+            val dir = if (directory.endsWith("/")) directory else "$directory/"
+            if (!visited.add(dir.lowercase())) return
+            val entries = runCatching { listSmbDirectory(dir, cifs) }.getOrNull().orEmpty()
+            entries.filter { it.isDir.not() && subtitleLikeName(it.name) }.forEach { entry ->
+                result += NearbySubtitle(
+                    name = entry.name,
+                    path = entry.path,
+                    folder = if (depth == 0) "" else dir.trimEnd('/').substringAfterLast('/'),
+                )
+            }
+            if (depth >= 1) return
+            entries.filter { it.isDir }
+                .sortedBy { it.name.lowercase() }
+                .take(6)
+                .forEach { sub -> scan(sub.path, depth + 1) }
+        }
+        scan(filePath.substringBeforeLast('/', missingDelimiterValue = ""), 0)
+        Diagnostics.log("Sub", "同目录字幕候选 " + result.size + " 个：" + filePath)
+        return result.sortedWith(
+            compareByDescending<NearbySubtitle> { chineseSubtitleName(it.name) }.thenBy { it.name.lowercase() }
+        )
+    }
+
+    /** 挂上一条 NAS 字幕（内部补凭据并编码，和自动挂载走同一条路）。 */
+    fun addSmbSubtitle(path: String): Boolean {
+        val mrl = encodePath(buildSmbMrl(path, smbUser, smbPassword))
+        return addExternalSubtitle(Uri.parse(mrl))
+    }
+
+    private fun subtitleLikeName(name: String): Boolean =
+        name.substringAfterLast('.', "").lowercase() in
+            setOf("srt", "ass", "ssa", "vtt", "sub", "smi")
+
+    private fun chineseSubtitleName(name: String): Int {
+        val n = name.lowercase()
+        return when {
+            n.contains("简体") || n.contains("简中") || n.contains("chs") || n.contains("sc") -> 3
+            n.contains("中文") || n.contains("中字") || n.contains("chinese") -> 2
+            n.contains("繁体") || n.contains("cht") || n.contains("tc") -> 1
+            else -> 0
+        }
+    }
+
     /** 本次是否已经看到过视频输出（Vout 事件）。用来判断"有声没画面"的黑屏。 */
     private var voutSeen = false
 
@@ -302,6 +378,8 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         tracksVersion++
         when (type) {
             MediaPlayer.Event.Playing -> {
+                // 播放真正开始了才挂外挂字幕：之前 addSlave 会被 libVLC 忽略
+                runCatching { applyPendingSubtitles() }
                 Diagnostics.log(
                     "Event",
                     "Playing pos=" + runCatching { mediaPlayer.time }.getOrDefault(-1L) +
@@ -787,6 +865,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
     }
 
     fun openUri(uri: Uri, subtitles: List<Uri> = emptyList()) {
+        currentSmbPath = null       // 本地片源时字幕菜单不显示「选同目录字幕（NAS）」
         openUriWithSubtitles(uri, subtitles.map { it.toString() })
     }
 
@@ -807,12 +886,17 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         if (released) return
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return
+        // 记下原始路径与凭据：字幕菜单的「选同目录字幕」要用它们去列目录 / 补凭据
+        currentSmbPath = if (trimmed.startsWith("smb://", ignoreCase = true)) trimmed else null
+        smbUser = user.trim()
+        smbPassword = password
         val mrl = encodePath(buildSmbMrl(trimmed, user.trim(), password))
         // 失败排查用：只记用户名和密码长度，不记密码本身
         Diagnostics.log(
             "Open",
             "openNetwork user=" + user.trim() +
                 " pwdLen=" + password.length +
+                " subs=" + subtitles.size +
                 " mrl=" + maskCredential(mrl),
         )
         // 播放不改地址：地址只由登录页的「连接」写入
@@ -940,7 +1024,8 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         mediaPlayer.media = media
         media.release()
 
-        applyPendingSubtitles()
+        // 注意：不要在这里挂外挂字幕——libVLC 在 play 之前 addSlave 会返回 true 但不生效，
+        // 必须等 Playing 事件（见 handleEvent）
         setSpeed(storedSpeedForCurrent())
         if (subtitleDelayMs != 0L) {
             mediaPlayer.spuDelay = subtitleDelayMs * 1000L
@@ -1161,6 +1246,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         if (subtitles.isEmpty()) return
         val before = mediaPlayer.spuTracks?.map { it.id }?.toSet() ?: emptySet()
         val resolved = subtitles.mapNotNull { subtitlePathFor(it) }
+        Diagnostics.log("Sub", "挂载候选 " + subtitles.size + " 条，可解析 " + resolved.size + " 条")
         resolved.forEachIndexed { index, path ->
             val added = runCatching {
                 mediaPlayer.addSlave(
@@ -1168,7 +1254,8 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
                     Uri.parse(path),
                     index == 0,
                 )
-            }
+            }.getOrDefault(false)
+            Diagnostics.log("Sub", "挂字幕[" + index + "] ok=" + added + " " + path.substringAfterLast('/'))
         }
         scheduleExternalMark(
             isAudio = false,

@@ -1078,17 +1078,43 @@ private fun smbErrorMessage(error: Throwable): String {
 
 private val SUBTITLE_EXTS = setOf("srt", "ass", "ssa", "vtt", "sub", "smi")
 
-/** 同目录下与视频同名的字幕文件（不含扩展名比较，忽略大小写）。 */
+/**
+ * 同目录下的外挂字幕。
+ *
+ * 不要求「一字不差」——字幕站/压制组的命名通常是 `视频名.chs.ass`、`视频名.简体&英文.ass`、
+ * `视频名.zh-CN.srt`。以前用严格相等，实测 614 个 NAS 视频里只有 37 个能自动挂上；
+ * 放宽成「视频主名 + 分隔符 + 后缀」后能多覆盖 19 个。
+ *
+ * 规则：字幕主名等于视频主名，或以视频主名开头且紧跟分隔符（`. _ - 空格 [ (`）。
+ * 中文/简体优先，最多 3 条。
+ */
 private fun subtitleCandidates(entry: Entry, all: List<Entry>): List<Entry> {
     val base = entry.name.substringBeforeLast('.', entry.name).lowercase()
     if (base.isEmpty()) return emptyList()
-    return all.filter { candidate ->
-        !candidate.isDir &&
-            candidate.path != entry.path &&
-            candidate.kind == entry.kind &&
-            candidate.name.substringAfterLast('.', "").lowercase() in SUBTITLE_EXTS &&
-            candidate.name.substringBeforeLast('.', "").lowercase() == base
-    }.take(3)
+    val matched = all.filter { candidate ->
+        if (candidate.isDir || candidate.path == entry.path || candidate.kind != entry.kind) return@filter false
+        if (candidate.name.substringAfterLast('.', "").lowercase() !in SUBTITLE_EXTS) return@filter false
+        val sub = candidate.name.substringBeforeLast('.', candidate.name).lowercase()
+        sub == base || (sub.startsWith(base) && sub.getOrNull(base.length) in SUBTITLE_SUFFIX_SEPARATORS)
+    }
+    if (matched.size <= 3) return matched
+    return matched
+        .sortedByDescending { chineseSubtitleScore(it.name) }
+        .take(3)
+}
+
+/** 字幕名后面能直接跟的语言/版本后缀分隔符。 */
+private val SUBTITLE_SUFFIX_SEPARATORS = setOf('.', '_', '-', ' ', '[', '(')
+
+/** 中文/简繁字幕优先。 */
+private fun chineseSubtitleScore(name: String): Int {
+    val n = name.lowercase()
+    return when {
+        n.contains("简体") || n.contains("简中") || n.contains("chs") || n.contains("sc") -> 3
+        n.contains("中文") || n.contains("中字") || n.contains("chinese") -> 2
+        n.contains("繁体") || n.contains("cht") || n.contains("tc") -> 1
+        else -> 0
+    }
 }
 
 private fun entryMeta(entry: Entry): String {

@@ -64,6 +64,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -186,6 +192,12 @@ fun PlayerScreen(
     var menu by remember { mutableIntStateOf(0) }
     var showInfo by remember { mutableStateOf(false) }
     var showPlaylist by remember { mutableStateOf(false) }
+
+    // 「选同目录字幕（NAS）」：列出当前 NAS 目录里的字幕文件
+    val uiScope = rememberCoroutineScope()
+    var showNearbySubs by remember { mutableStateOf(false) }
+    var nearbySubsLoading by remember { mutableStateOf(false) }
+    var nearbySubs by remember { mutableStateOf<List<PlayerEngine.NearbySubtitle>>(emptyList()) }
 
     val subtitlePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -1007,6 +1019,40 @@ fun PlayerScreen(
             )
         }
 
+        if (showNearbySubs) {
+            AlertDialog(
+                onDismissRequest = { showNearbySubs = false },
+                title = { Text("选择本目录字幕") },
+                text = {
+                    when {
+                        nearbySubsLoading -> Text("正在读取目录…", fontSize = 13.sp)
+                        nearbySubs.isEmpty() -> Text(
+                            "这个目录（含下一层子目录）里没有找到字幕文件。\n可以先用「加载外挂字幕文件」从本机挑一个。",
+                            fontSize = 13.sp,
+                        )
+                        else -> LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
+                            items(nearbySubs) { sub ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { engine.addSmbSubtitle(sub.path); showNearbySubs = false }
+                                        .padding(vertical = 8.dp),
+                                ) {
+                                    Text(sub.name, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        if (sub.folder.isBlank()) "同目录" else "子目录 " + sub.folder,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showNearbySubs = false }) { Text("关闭") } },
+            )
+        }
+
         if (menu == 2) {
             val tracks = remember(engine.tracksVersion) { engine.audioTracks() }
             AlertDialog(
@@ -1114,6 +1160,21 @@ fun PlayerScreen(
                         HorizontalDivider()
                         TextButton(onClick = { subtitlePicker.launch(arrayOf("*/*")) }) {
                             Text("加载外挂字幕文件")
+                        }
+                        if (engine.hasSmbSource) {
+                            TextButton(onClick = {
+                                menu = 0
+                                nearbySubs = emptyList()
+                                nearbySubsLoading = true
+                                showNearbySubs = true
+                                uiScope.launch {
+                                    val list = withContext(Dispatchers.IO) { engine.listNearbySubtitles() }
+                                    nearbySubs = list
+                                    nearbySubsLoading = false
+                                }
+                            }) {
+                                Text("选择本目录字幕（NAS）")
+                            }
                         }
                         Row {
                             TextButton(onClick = { engine.changeSubtitleDelay(-500) }) {
