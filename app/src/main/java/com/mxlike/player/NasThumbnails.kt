@@ -115,6 +115,24 @@ object NasThumbnails {
     /** 本会话里放弃过的 key（卡住或解不出帧），避免反复排同一个坑。 */
     private val skipped = HashSet<String>()
 
+    /**
+     * 「不显示封面的目录」规则（小写片段）。命中就不取帧、不读 NAS，
+     * 列表里只显示文件夹/类型图标；浏览和播放完全不受影响。
+     * 由设置页在值变化时推过来（见 BrowserScreen 的 LaunchedEffect）。
+     */
+    @Volatile private var blockedSegments: List<String> = emptyList()
+
+    fun setBlockedRules(raw: String) {
+        blockedSegments = StringSetting.parse(raw)
+    }
+
+    private fun isBlocked(path: String): Boolean {
+        val rules = blockedSegments
+        if (rules.isEmpty()) return false
+        val lower = path.lowercase()
+        return rules.any { lower.contains(it) }
+    }
+
     private val memory = object : LruCache<String, Bitmap>(32) {}
 
     /** 本次会话里判定失败过的 key，避免同一目录反复重试。 */
@@ -132,6 +150,7 @@ object NasThumbnails {
         Integer.toHexString(key(entry).hashCode()) + "_" + entry.size.toString(36)
 
     fun cached(context: Context, entry: Entry): Bitmap? {
+        if (isBlocked(entry.path)) return null
         val k = key(entry)
         memory.get(k)?.let { return it }
         if (negative.contains(k)) return null
@@ -147,8 +166,10 @@ object NasThumbnails {
     }
 
     /** 是否已经有缓存（决定列表要不要先显示占位动画）。 */
-    fun hasCache(context: Context, entry: Entry): Boolean =
-        memory.get(key(entry)) != null || File(dir(context), fileName(entry) + ".jpg").exists()
+    fun hasCache(context: Context, entry: Entry): Boolean {
+        if (isBlocked(entry.path)) return false
+        return memory.get(key(entry)) != null || File(dir(context), fileName(entry) + ".jpg").exists()
+    }
 
     /**
      * 取封面（视频取自己的帧，文件夹取里面第一个视频的帧）。
@@ -159,6 +180,7 @@ object NasThumbnails {
      */
     suspend fun load(context: Context, entry: Entry, cifs: CIFSContext?): Bitmap? {
         if (entry.kind != EntryKind.SMB) return null
+        if (isBlocked(entry.path)) return null
         cached(context, entry)?.let { return it }
         val k = key(entry)
         if (negative.contains(k) || skipped.contains(k)) return null
@@ -203,6 +225,7 @@ object NasThumbnails {
         for (entry in entries) {
             if (entry.kind != EntryKind.SMB) continue
             if (!entry.isDir && !isVideoName(entry.name)) continue   // 字幕/iso/torrent 取不了帧
+            if (isBlocked(entry.path)) continue                      // 用户屏蔽的目录不预热
             if (queued >= WARM_LIMIT) break
             val k = key(entry)
             if (negative.contains(k) || skipped.contains(k)) continue
