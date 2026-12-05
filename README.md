@@ -14,15 +14,15 @@
 
 | NAS 目录（文件夹自动取帧当封面） | 播放页（外挂字幕 + 手势控制条） |
 |---|---|
-| ![NAS 目录](docs/images/home.jpg) | ![播放页](docs/images/player.jpg) |
+| ![NAS 目录](docs/images/home.jpg?v=0.9.35) | ![播放页](docs/images/player.jpg?v=0.9.35) |
 
 | 设置（9 个分类） | 播放设置（蓝色选中态） |
 |---|---|
-| ![设置](docs/images/settings.jpg) | ![播放设置](docs/images/settings-play.jpg) |
+| ![设置](docs/images/settings.jpg?v=0.9.35) | ![播放设置](docs/images/settings-play.jpg?v=0.9.35) |
 
 | 网络播放（只填地址，不做目录浏览） |
 |---|
-| ![网络播放](docs/images/network.jpg) |
+| ![网络播放](docs/images/network.jpg?v=0.9.35) |
 
 ## 内核选型
 
