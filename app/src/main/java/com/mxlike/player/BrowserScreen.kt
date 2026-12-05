@@ -209,7 +209,10 @@ fun BrowserScreen(
 
     // 「不显示封面的目录」规则：设置一改就推给取帧队列，立刻生效
     val coverBlocklist = settings.coverBlocklist.value
-    LaunchedEffect(coverBlocklist) { NasThumbnails.setBlockedRules(coverBlocklist) }
+    val coverBlockSubdirs = settings.coverBlockSubdirs.value
+    LaunchedEffect(coverBlocklist, coverBlockSubdirs) {
+        NasThumbnails.setBlockedRules(coverBlocklist, coverBlockSubdirs)
+    }
 
     LaunchedEffect(connected, currentUrl, showHidden.value) {
         if (!connected || currentUrl.isBlank()) return@LaunchedEffect
@@ -661,6 +664,7 @@ fun BrowserScreen(
                             nasThumb = settings.nasThumbnails.value,
                             nasFolderThumb = settings.nasFolderThumbnails.value,
                             blocklist = coverBlocklist,
+                            blockSubdirs = coverBlockSubdirs,
                             onClick = { entry ->
                                 if (entry.isDir) {
                                     currentUrl =
@@ -829,11 +833,12 @@ private fun EntryCollection(
     nasFolderThumb: Boolean = true,
     /** 「不显示封面的目录」规则原文：作为参数传进来，规则一改这一列就会重组 */
     blocklist: String = "",
+    /** 规则是否连子目录一起屏蔽 */
+    blockSubdirs: Boolean = false,
     onClick: (Entry) -> Unit,
 ) {
     val blockRules = remember(blocklist) { StringSetting.parse(blocklist) }
-    fun isBlocked(entry: Entry): Boolean =
-        blockRules.isNotEmpty() && blockRules.any { entry.path.lowercase().contains(it) }
+    fun isBlocked(entry: Entry): Boolean = CoverBlock.isBlocked(entry, blockRules, blockSubdirs)
     if (entries.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("这里是空的", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
