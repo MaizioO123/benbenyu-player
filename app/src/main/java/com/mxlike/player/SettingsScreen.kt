@@ -291,7 +291,8 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
                                 "一行一个文件夹名或路径片段（不区分大小写）。命中就只显示图标，不取帧、不读 NAS；浏览和播放不受影响"
                             } else {
                                 "已设 " + rules.size + " 条：" + rules.take(3).joinToString("、") +
-                                    (if (rules.size > 3) " …" else "")
+                                    (if (rules.size > 3) " …" else "") +
+                                    (if (settings.coverBlockSubdirs.value) "（含子目录）" else "（仅当前层级）")
                             },
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -317,10 +318,29 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
                                 OutlinedTextField(
                                     value = draft,
                                     onValueChange = { draft = it },
-                                    modifier = Modifier.fillMaxWidth().height(150.dp),
+                                    modifier = Modifier.fillMaxWidth().height(130.dp),
                                     textStyle = MaterialTheme.typography.bodySmall,
                                     placeholder = { Text("例如：\n私人\npublic/备份", fontSize = 12.sp) },
                                 )
+                                Spacer(Modifier.height(4.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("同时作用于子目录", fontSize = 14.sp)
+                                        Text(
+                                            if (settings.coverBlockSubdirs.value) {
+                                                "命中目录里的所有内容都不取封面"
+                                            } else {
+                                                "只屏蔽命中的这一层，进去之后的子目录照常出封面"
+                                            },
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = settings.coverBlockSubdirs.value,
+                                        onCheckedChange = { settings.coverBlockSubdirs.set(it) },
+                                    )
+                                }
                             }
                         },
                         confirmButton = {
