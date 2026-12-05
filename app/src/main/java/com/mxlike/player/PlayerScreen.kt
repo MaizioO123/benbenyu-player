@@ -161,7 +161,13 @@ fun PlayerScreen(
     val speed = engine.speed
 
     var controlsVisible by remember { mutableStateOf(true) }
-    var interactionTick by remember { mutableIntStateOf(0) }
+    // 最后一次触摸控制条/进度条的时间（elapsedRealtime）。自动隐藏只看它，
+    // 不再依赖 Compose 的重组时机——之前按 key 重启计时器时，拖动进度条那几帧
+    // 会漏掉重启，导致松手后很快就收起。
+    var lastTouchAt by remember { mutableLongStateOf(0L) }
+    fun touchControls() {
+        lastTouchAt = android.os.SystemClock.elapsedRealtime()
+    }
     var isPlaying by remember { mutableStateOf(false) }
     var duration by remember { mutableLongStateOf(0L) }
     var position by remember { mutableLongStateOf(0L) }
@@ -237,19 +243,33 @@ fun PlayerScreen(
         }
     }
 
-    // 播放中 3 秒无操作自动隐藏控制条；暂停、菜单打开、拖动进度条时不隐藏
-    LaunchedEffect(controlsVisible, isPlaying, menu, interactionTick, scrubbing) {
-        if (controlsVisible && isPlaying && menu == 0 && !scrubbing) {
-            delay(3000)
-            controlsVisible = false
+    // 播放中「无操作」到点自动隐藏控制条；暂停、菜单打开、拖动进度条时不隐藏。
+    // 计时按 lastTouchAt 判断：任何触摸（含点/拖进度条、点按钮）都会把它推后。
+    val hideMs = settings.controlsHide.value.ms
+    LaunchedEffect(controlsVisible, isPlaying, menu, scrubbing, hideMs) {
+        if (!controlsVisible || !isPlaying || menu != 0 || hideMs <= 0) return@LaunchedEffect
+        while (true) {
+            delay(150)
+            if (scrubbing || menu != 0 || !isPlaying) continue
+            val idle = android.os.SystemClock.elapsedRealtime() - lastTouchAt
+            if (idle >= hideMs) {
+                controlsVisible = false
+                Diagnostics.log("UI", "控制条自动隐藏（配置 " + hideMs + "ms，实际空闲 " + idle + "ms）")
+                break
+            }
         }
+    }
+
+    // 控制条刚出现也算一次触摸，从这里开始计时
+    LaunchedEffect(controlsVisible) {
+        if (controlsVisible) touchControls()
     }
 
     // 打开任何菜单时保持控制条可见
     LaunchedEffect(menu) {
         if (menu != 0) {
             controlsVisible = true
-            interactionTick++
+            touchControls()
         }
     }
 
@@ -343,7 +363,7 @@ fun PlayerScreen(
                         detectTapGestures(
                             onTap = {
                                 controlsVisible = !controlsVisible
-                                interactionTick++
+                                touchControls()
                             },
                             onDoubleTap = { offset ->
                                 val w = size.width.toFloat()
@@ -359,12 +379,12 @@ fun PlayerScreen(
                                     else -> {
                                         engine.playPause()
                                         controlsVisible = true
-                                        interactionTick++
+                                        touchControls()
                                     }
                                 }
                             },
                             onLongPress = {
-                                interactionTick++
+                                touchControls()
                                 speedBeforePress = engine.speed
                                 longPressActive = true
                                 engine.setSpeed(settings.longPressSpeed.value)
@@ -571,12 +591,14 @@ fun PlayerScreen(
                                 .coerceIn(0f, 1f)
                         },
                         onValueChange = {
+                            touchControls()          // 一碰就开始算
                             scrubbing = true
                             scrubFraction = it
                         },
                         onValueChangeFinished = {
                             engine.seekTo((scrubFraction * duration).toLong())
                             scrubbing = false
+                            touchControls()          // 松手后再给一整段等待时间
                         },
                         colors = SliderDefaults.colors(
                             thumbColor = Color(0xFF29B6F6),
