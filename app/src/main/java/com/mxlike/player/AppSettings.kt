@@ -25,6 +25,18 @@ enum class SubtitlePreference(val label: String) {
     FIRST("第一条"),
 }
 
+/**
+ * 控制条自动隐藏的等待时间。MX 那边默认 2 秒、可在 1~60 秒之间调，
+ * 我们给几个常用档，默认 3 秒（比 MX 松一点）。
+ */
+enum class ControlsHide(val label: String, val ms: Int) {
+    S2("2 秒", 2000),
+    S3("3 秒", 3000),
+    S5("5 秒", 5000),
+    S10("10 秒", 10000),
+    NEVER("不自动隐藏", 0),
+}
+
 enum class DecoderMode(val label: String) {
     AUTO("自动（硬解优先）"),
     SOFTWARE("仅软解"),
@@ -56,6 +68,9 @@ class AppSettings(context: Context) {
 
     /** 暂停时是否继续保持亮屏（默认关，省电）。 */
     val keepScreenOnWhenPaused = BoolSetting(prefs, "keep_screen_on_when_paused", false)
+
+    /** 控制条自动隐藏的等待时间；默认 3 秒。 */
+    val controlsHide = EnumSetting(prefs, "controls_hide", ControlsHide.entries.toList(), ControlsHide.S3)
 
     val loopMode = EnumSetting(prefs, "loop_mode", LoopMode.entries.toList(), LoopMode.OFF)
 
