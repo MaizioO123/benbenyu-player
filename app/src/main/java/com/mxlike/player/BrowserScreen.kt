@@ -11,6 +11,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -40,11 +41,16 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -215,7 +221,7 @@ fun BrowserScreen(
             }
             .onFailure {
                 nasEntries = emptyList()
-                nasError = it.message ?: it.javaClass.simpleName
+                nasError = smbErrorMessage(it)
             }
         nasLoading = false
     }
@@ -831,22 +837,30 @@ private fun EntryCard(entry: Entry, showThumb: Boolean, onClick: () -> Unit) {
             .clickable(onClick = onClick)
             .padding(8.dp),
     ) {
+        val visual = entryVisual(entry)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
                 .clip(RoundedCornerShape(6.dp))
-                .background(Color(0xFF0B0E12)),
+                .background(visual.background)
+                .border(1.dp, Color(0x14FFFFFF), RoundedCornerShape(6.dp)),
             contentAlignment = Alignment.Center,
         ) {
             if (showThumb && !entry.isDir) {
-                VideoThumb(path = entry.path, modifier = Modifier.fillMaxSize())
+                VideoThumb(
+                    path = entry.path,
+                    modifier = Modifier.fillMaxSize(),
+                    fallbackIcon = visual.icon,
+                    fallbackTint = visual.tint,
+                    iconSize = 34.dp,
+                )
             } else {
                 Icon(
-                    imageVector = if (entry.isDir) Icons.Filled.Folder else Icons.Filled.Movie,
+                    imageVector = visual.icon,
                     contentDescription = null,
-                    modifier = Modifier.size(32.dp),
-                    tint = Color(0xFF6B7684),
+                    modifier = Modifier.size(if (entry.isDir) 44.dp else 34.dp),
+                    tint = visual.tint,
                 )
             }
             if (entry.duration > 0) {
@@ -885,21 +899,29 @@ private fun EntryRow(entry: Entry, showThumb: Boolean, onClick: () -> Unit) {
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val visual = entryVisual(entry)
         Box(
             modifier = Modifier
-                .size(width = 72.dp, height = 40.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(Color(0xFF0B0E12)),
+                .size(width = 96.dp, height = 54.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(visual.background)
+                .border(1.dp, Color(0x14FFFFFF), RoundedCornerShape(6.dp)),
             contentAlignment = Alignment.Center,
         ) {
             if (showThumb && !entry.isDir) {
-                VideoThumb(path = entry.path, modifier = Modifier.fillMaxSize())
+                VideoThumb(
+                    path = entry.path,
+                    modifier = Modifier.fillMaxSize(),
+                    fallbackIcon = visual.icon,
+                    fallbackTint = visual.tint,
+                    iconSize = 28.dp,
+                )
             } else {
                 Icon(
-                    imageVector = if (entry.isDir) Icons.Filled.Folder else Icons.Filled.Movie,
+                    imageVector = visual.icon,
                     contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                    tint = Color(0xFF6B7684),
+                    modifier = Modifier.size(if (entry.isDir) 34.dp else 28.dp),
+                    tint = visual.tint,
                 )
             }
         }
@@ -916,6 +938,61 @@ private fun EntryRow(entry: Entry, showThumb: Boolean, onClick: () -> Unit) {
                 Text(meta, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+    }
+}
+
+
+/** 列表里没有缩略图时用的图标：按扩展名分类，颜色区分类型（参考桌面文件管理器的做法）。 */
+private data class EntryVisual(
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val tint: Color,
+    val background: Color,
+)
+
+private val VIDEO_EXTS = setOf(
+    "mp4", "mkv", "avi", "mov", "m4v", "ts", "m2ts", "mts", "wmv", "flv", "webm",
+    "rmvb", "rm", "mpg", "mpeg", "vob", "3gp", "ogv", "asf", "divx", "f4v",
+)
+private val AUDIO_EXTS = setOf("mp3", "flac", "aac", "m4a", "ogg", "opus", "wav", "wma", "ape", "dts", "ac3", "eac3", "mka")
+private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "tif", "tiff")
+private val ARCHIVE_EXTS = setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso")
+
+private fun entryVisual(entry: Entry): EntryVisual {
+    if (entry.isDir) {
+        return EntryVisual(Icons.Filled.Folder, Color(0xFF7FB3D5), Color(0xFF16202B))
+    }
+    return when (entry.name.substringAfterLast('.', "").lowercase()) {
+        in VIDEO_EXTS -> EntryVisual(Icons.Filled.Movie, Color(0xFFB39DDB), Color(0xFF1D1A2B))
+        in SUBTITLE_EXTS -> EntryVisual(Icons.Filled.Subtitles, Color(0xFFF0C67C), Color(0xFF2A2216))
+        in AUDIO_EXTS -> EntryVisual(Icons.Filled.MusicNote, Color(0xFF8FCB7C), Color(0xFF19241A))
+        in IMAGE_EXTS -> EntryVisual(Icons.Filled.Image, Color(0xFFF29BB4), Color(0xFF2A1A20))
+        in ARCHIVE_EXTS -> EntryVisual(Icons.Filled.FolderZip, Color(0xFFE8B96A), Color(0xFF2A2317))
+        else -> EntryVisual(Icons.Filled.InsertDriveFile, Color(0xFF8E99A6), Color(0xFF161C24))
+    }
+}
+
+
+/**
+ * 把 jcifs 抛出来的英文异常翻译成人话。
+ *
+ * 最常见的是密码不对：服务端回 `SmbAuthException: Access is denied`，但此时连接本身
+ * 是"成功"的（上下文建起来了），用户只看到 Access is denied，不知道要去改密码。
+ */
+private fun smbErrorMessage(error: Throwable): String {
+    val raw = error.message ?: error.javaClass.simpleName
+    val text = raw.lowercase()
+    return when {
+        error is jcifs.smb.SmbAuthException ||
+            "access is denied" in text || "logon failure" in text || "logon_failure" in text ->
+            "认证失败：用户名或密码不对（如果之前保存过密码，清掉重新输入）"
+        "unknown host" in text || "failed to connect" in text ||
+            "timeout" in text || "timed out" in text || "network is unreachable" in text ->
+            "连接不上：检查地址和网络（$raw）"
+        "not found" in text || "cannot find" in text || "no such" in text ->
+            "路径不存在或已被移动（$raw）"
+        "sharing violation" in text || "being used" in text ->
+            "文件正被占用（$raw）"
+        else -> raw
     }
 }
 
@@ -946,7 +1023,13 @@ private fun entryMeta(entry: Entry): String {
 
 /** 视频缩略图：API 29+ 用 ContentResolver.loadThumbnail，失败就退回图标。 */
 @Composable
-private fun VideoThumb(path: String, modifier: Modifier) {
+private fun VideoThumb(
+    path: String,
+    modifier: Modifier,
+    fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector = Icons.Filled.Movie,
+    fallbackTint: Color = Color(0xFF6B7684),
+    iconSize: androidx.compose.ui.unit.Dp = 24.dp,
+) {
     val context = LocalContext.current
     var bitmap by remember(path) { mutableStateOf(ThumbCache.get(path)) }
     LaunchedEffect(path) {
@@ -965,10 +1048,10 @@ private fun VideoThumb(path: String, modifier: Modifier) {
     } else {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
             Icon(
-                imageVector = Icons.Filled.Movie,
+                imageVector = fallbackIcon,
                 contentDescription = null,
-                modifier = Modifier.size(24.dp),
-                tint = Color(0xFF6B7684),
+                modifier = Modifier.size(iconSize),
+                tint = fallbackTint,
             )
         }
     }
