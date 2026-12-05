@@ -1091,7 +1091,7 @@ fun PlayerScreen(
                         if (tracks.isEmpty()) {
                             Text("没有可切换的音轨", fontSize = 12.sp)
                         }
-                        tracks.forEach { track ->
+                        engine.subtitleTracks().forEach { track ->
                             val selected = engine.currentAudioTrack() == track.id
                             TextButton(
                                 onClick = {
@@ -1150,7 +1150,7 @@ fun PlayerScreen(
         }
 
         if (menu == 3) {
-            val tracks = remember(engine.tracksVersion) { engine.subtitleTracks() }
+            // 不用 remember：挂字幕是异步的，缓存住瞬时状态会一直显示旧轨道
             AlertDialog(
                 onDismissRequest = { menu = 0 },
                 title = { Text("字幕") },
@@ -1162,7 +1162,7 @@ fun PlayerScreen(
                                 menu = 0
                             }
                         ) { Text("关闭字幕") }
-                        tracks.forEach { track ->
+                        engine.subtitleTracks().forEach { track ->
                             val selected = engine.currentSubtitleTrack() == track.id
                             TextButton(
                                 onClick = {

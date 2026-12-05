@@ -40,7 +40,8 @@
   main { max-width: 1060px; margin: 0 auto; padding: 8px 24px 64px; }
   h2 { margin: 44px 0 14px; font-size: 20px; color: #cfd9e4; }
   h3 { margin: 22px 0 8px; font-size: 15px; color: #b9c4d0; }
-  .shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px; }
+  .shots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  @media (max-width: 760px) { .shots { grid-template-columns: repeat(2, 1fr); } }
   .shot {
     background: #10161e; border: 1px solid #1d2836; border-radius: 14px;
     padding: 10px; text-align: center;
@@ -63,7 +64,7 @@
 <body>
 <header>
   <h1>笨笨鱼player</h1>
-  <div class="ver">v0.9.35</div>
+  <div class="ver">v0.9.36</div>
   <p class="sub">自托管 Android 视频播放器 · libVLC 3.6.2 + Jetpack Compose · 平板优先</p>
   <div class="badges">
     <span class="badge">本地 / SAF / NAS(SMB)</span>
@@ -81,11 +82,12 @@
 <main>
   <h2>截图</h2>
   <div class="shots">
-    <div class="shot"><img src="images/home.jpg?v=0.9.35" alt="NAS 目录列表"><span>NAS 目录：文件夹自动取帧当封面</span></div>
-    <div class="shot"><img src="images/player.jpg?v=0.9.35" alt="播放页"><span>播放页：外挂字幕 + 手势控制条</span></div>
-    <div class="shot"><img src="images/settings.jpg?v=0.9.35" alt="设置"><span>设置：按分类分区，不再一条长列表</span></div>
-    <div class="shot"><img src="images/settings-play.jpg?v=0.9.35" alt="播放设置"><span>播放设置：控制条、循环、后台、画中画</span></div>
-    <div class="shot"><img src="images/network.jpg?v=0.9.35" alt="网络播放"><span>网络播放：只填地址，不做目录浏览</span></div>
+    <div class="shot"><img src="images/home.jpg?v=0.9.36" alt="NAS 目录列表"><span>NAS 目录：文件夹自动取帧当封面</span></div>
+    <div class="shot"><img src="images/player.jpg?v=0.9.36" alt="播放页"><span>播放页：外挂字幕 + 手势控制条</span></div>
+    <div class="shot"><img src="images/subtitles.jpg?v=0.9.36" alt="字幕菜单"><span>字幕菜单：同目录字幕、轨道切换、时间轴微调</span></div>
+    <div class="shot"><img src="images/settings.jpg?v=0.9.36" alt="设置"><span>设置：按分类分区，不再一条长列表</span></div>
+    <div class="shot"><img src="images/settings-play.jpg?v=0.9.36" alt="播放设置"><span>播放设置：控制条、循环、后台、画中画</span></div>
+    <div class="shot"><img src="images/network.jpg?v=0.9.36" alt="网络播放"><span>网络播放：只填地址，不做目录浏览</span></div>
   </div>
 
   <h2>它能干什么</h2>

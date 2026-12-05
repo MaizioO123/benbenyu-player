@@ -1023,7 +1023,10 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             desiredSubtitleTrack = stored.subtitleTrackId to stored.subtitleTrackName
             pendingAudios = stored.externalAudios
             // 同名自动匹配的优先，其后补上上次手动加载的
-            pendingSubtitles = (pendingSubtitles + stored.externalSubtitles).distinct()
+            // 自动匹配的和上次手动加载的可能是同一个文件（两个字符串编码方式不同），
+            // 按"解码后的文件名"去重，否则字幕菜单里会出现两条一模一样的轨道。
+            pendingSubtitles = (pendingSubtitles + stored.externalSubtitles)
+                .distinctBy { decodedFileNameOf(it) }
         }
         pendingResume = prefs.getLong(key(source), 0L)
         if (retryResumeMs >= 0) {
@@ -1363,7 +1366,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         scheduleExternalMark(
             isAudio = false,
             before = before,
-            names = subtitles.map { path -> path.substringAfterLast('/') },
+            names = subtitles.map { path -> decodedFileNameOf(path) },
         )
     }
 
@@ -1482,7 +1485,10 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         if (released) return emptyList()
         val descriptions = mediaPlayer.audioTracks ?: return emptyList()
         val meta = mediaTrackMap()
-        return descriptions.map { desc ->
+        // 同一个字幕文件被挂两次时（自动匹配 + 记忆里的手动加载），libVLC 会给出两条完全
+        // 相同的轨道；这里按显示名去重，菜单里只留一条。
+        val unique = descriptions.distinctBy { desc -> externalSubtitleNames[desc.id] ?: desc.name }
+        return unique.map { desc ->
             val track = meta[desc.id]
             val language = languageLabel(track?.language ?: "")
             val codec = track?.codec?.uppercase()?.takeIf { it.isNotBlank() } ?: ""
@@ -1514,22 +1520,31 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
     fun subtitleTracksDetailed(): List<SubtitleTrackInfo> {
         if (released) return emptyList()
         val descriptions = mediaPlayer.spuTracks ?: return emptyList()
+        Diagnostics.log(
+            "Sub",
+            "轨道列表 " + descriptions.joinToString(" | ") { it.id.toString() + ":" + it.name },
+        )
         val meta = mediaTrackMap()
-        return descriptions.map { desc ->
+        // 同一个字幕文件被挂两次时（自动匹配 + 记忆里的手动加载），libVLC 会给出两条完全
+        // 相同的轨道；这里按显示名去重，菜单里只留一条。
+        val unique = descriptions.distinctBy { desc -> externalSubtitleNames[desc.id] ?: desc.name }
+        return unique.map { desc ->
             val track = meta[desc.id]
             val language = languageLabel(track?.language ?: "")
             val codec = track?.codec?.uppercase()?.takeIf { it.isNotBlank() } ?: ""
             val externalName = externalSubtitleNames[desc.id]
+            // 外挂轨：libVLC 给的名字是 "Track 1 - [cache/subs/xxx]"，既丑又暴露缓存路径，
+            // 直接用我们记下的原始文件名当标题；内封轨保留 libVLC 的语言名。
+            val displayName = externalName ?: desc.name
             val detail = listOfNotNull(
                 language.takeIf { it.isNotEmpty() },
                 codec.takeIf { it.isNotEmpty() },
-                externalName?.let { "外挂 · $it" },
-            ).joinToString(" · ")
+            ).joinToString(" · ").ifEmpty { if (externalName != null) "外挂字幕" else "" }
             SubtitleTrackInfo(
                 id = desc.id,
-                name = desc.name,
+                name = displayName,
                 detail = detail,
-                isChinese = isChineseTrack(track?.language ?: "", desc.name),
+                isChinese = isChineseTrack(track?.language ?: "", displayName),
                 external = externalName != null,
             )
         }
@@ -1818,7 +1833,13 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
     }
 
     private fun fileNameOf(uri: Uri): String =
-        runCatching { uri.lastPathSegment?.substringAfterLast('/') }.getOrNull() ?: "外挂文件"
+        runCatching { uri.lastPathSegment?.substringAfterLast('/') }.getOrNull()
+            ?.let { Uri.decode(it) }
+            ?: "外挂文件"
+
+    /** MRL 的最后一段是百分号编码的，显示前要解回来（中文/括号/空格都会编码）。 */
+    private fun decodedFileNameOf(raw: String): String =
+        Uri.decode(raw.substringAfterLast('/'))
 
     /** 加了外挂轨道后 AS 是异步出现的，延迟一点比对 id 差值来打"外挂"标记。 */
     private fun scheduleExternalMark(isAudio: Boolean, before: Set<Int>, names: List<String>) {
