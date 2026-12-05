@@ -33,6 +33,16 @@
 
 ## [Unreleased]
 
+## [0.9.27] - 2026-12-05
+
+### 新增
+- 同时提供 x86_64 安装包（模拟器、Windows Subsystem for Android 等 x86 设备）：按 ABI 拆成 arm64 / x86 两个 flavor，各自独立出包；Release 里两个包并列
+
+### 变更
+- APK 输出路径变为 `app/build/outputs/apk/arm64/debug/app-arm64-debug.apk` 与 `.../x86/debug/app-x86-debug.apk`；CI 产物路径同步调整
+
+---
+
 ## [0.9.26] - 2026-12-05
 
 ### 新增
