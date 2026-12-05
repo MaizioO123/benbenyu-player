@@ -831,6 +831,21 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         start(mrl, null)
     }
 
+    /**
+     * 连接 NAS 成功时也记下密码。
+     *
+     * 以前只有播放 smb 视频（[openNetwork]）时才存密码，结果是：先用新密码连上、
+     * 但没有播过片，重启后读到的还是旧密码，于是"连接成功、列举却 Access denied"。
+     */
+    fun rememberNasPassword(user: String, password: String) {
+        lastUser = user.trim()
+        prefs.edit().putString(KEY_USER, user.trim()).apply()
+        if (rememberPassword && password.isNotEmpty()) {
+            SecureStore.savePassword(appContext, password)
+            savedPassword = password
+        }
+    }
+
     /** 记住密码开关；关掉时立即清除已保存的密码。 */
     fun setRememberPassword(value: Boolean) {
         rememberPasswordState = value
