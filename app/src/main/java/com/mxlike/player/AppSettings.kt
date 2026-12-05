@@ -72,6 +72,9 @@ class AppSettings(context: Context) {
     /** HDR / 10bit 兼容模式：软件解码 + RGB 输出，HDR 片源黑屏时打开。 */
     val hdrCompat = BoolSetting(prefs, "hdr_compat", false)
 
+    /** NAS 视频封面：进目录时为远端视频生成缩略图（首次会读 NAS 几 MB，之后走缓存）。 */
+    val nasThumbnails = BoolSetting(prefs, "nas_thumbnails", true)
+
     /** 记住亮度：手势调过之后，后面的视频沿用同一个亮度（MX 的行为）。 */
     val rememberBrightness = BoolSetting(prefs, "remember_brightness", true)
 
