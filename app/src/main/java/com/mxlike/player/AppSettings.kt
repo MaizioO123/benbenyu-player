@@ -75,6 +75,9 @@ class AppSettings(context: Context) {
     /** NAS 视频封面：进目录时为远端视频生成缩略图（首次会读 NAS 几 MB，之后走缓存）。 */
     val nasThumbnails = BoolSetting(prefs, "nas_thumbnails", true)
 
+    /** NAS 文件夹封面：用文件夹里第一个视频的帧当文件夹的图（会多读一层目录）。 */
+    val nasFolderThumbnails = BoolSetting(prefs, "nas_folder_thumbnails", true)
+
     /** 记住亮度：手势调过之后，后面的视频沿用同一个亮度（MX 的行为）。 */
     val rememberBrightness = BoolSetting(prefs, "remember_brightness", true)
 
