@@ -14,15 +14,15 @@
 
 | NAS 目录（文件夹自动取帧当封面） | 播放页（外挂字幕 + 手势控制条） |
 |---|---|
-| <img src="docs/images/home.jpg?v=0.9.47b" width="430" alt="NAS 目录"> | <img src="docs/images/player.jpg?v=0.9.47b" width="430" alt="播放页"> |
+| <img src="docs/images/home.jpg?v=0.9.47c" width="430" alt="NAS 目录"> | <img src="docs/images/player.jpg?v=0.9.47c" width="430" alt="播放页"> |
 
 | 设置（9 个分类） | 播放设置（蓝色选中态） |
 |---|---|
-| <img src="docs/images/settings.jpg?v=0.9.47b" width="430" alt="设置"> | <img src="docs/images/settings-play.jpg?v=0.9.47b" width="430" alt="播放设置"> |
+| <img src="docs/images/settings.jpg?v=0.9.47c" width="430" alt="设置"> | <img src="docs/images/settings-play.jpg?v=0.9.47c" width="430" alt="播放设置"> |
 
 | 字幕菜单（NAS 同目录 / 轨道切换） | 网络播放（只填地址，不做目录浏览） |
 |---|---|
-| <img src="docs/images/subtitles.jpg?v=0.9.47b" width="430" alt="字幕菜单"> | <img src="docs/images/network.jpg?v=0.9.47b" width="430" alt="网络播放"> |
+| <img src="docs/images/subtitles.jpg?v=0.9.47c" width="430" alt="字幕菜单"> | <img src="docs/images/network.jpg?v=0.9.47c" width="430" alt="网络播放"> |
 
 ## 内核选型
 
