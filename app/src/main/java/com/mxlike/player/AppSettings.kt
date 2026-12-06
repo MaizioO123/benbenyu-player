@@ -99,6 +99,12 @@ class AppSettings(context: Context) {
      */
     val coverBlocklist = StringSetting(prefs, "cover_blocklist", "")
 
+    /** 本地视频页只显示这些目录（MediaStore 相对路径，一行一个；空 = 全部） */
+    val localVideoDirs = StringSetting(prefs, "local_video_dirs", "")
+
+    /** 用户是否已经选过一次本地视频目录（区分"没选过"与"选了空=全部"） */
+    val localVideoDirsChosen = BoolSetting(prefs, "local_video_dirs_chosen", false)
+
     /** 上面的规则要不要连子目录一起屏蔽；默认只作用命中的那一层。 */
     val coverBlockSubdirs = BoolSetting(prefs, "cover_block_subdirs", false)
 

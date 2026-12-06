@@ -31,6 +31,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -136,6 +142,19 @@ fun BrowserScreen(
     var showSettings by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var showNetDialog by remember { mutableStateOf(false) }
+    // ---- 滚动位置：切目录、切 Tab 后都要留在原处 ----
+    val localGridState = rememberLazyGridState()
+    val localListState = rememberLazyListState()
+    val folderGridState = rememberLazyGridState()
+    val folderListState = rememberLazyListState()
+    val nasGridState = rememberLazyGridState()
+    val nasListState = rememberLazyListState()
+    /** 目录 → 首个可见项索引（NAS 用 URL，文件夹用 docId 作 key） */
+    val nasScrollMemory = remember { mutableStateMapOf<String, Int>() }
+    val folderScrollMemory = remember { mutableStateMapOf<String, Int>() }
+
+
+
     var netUrl by remember { mutableStateOf("") }
     var netUser by remember { mutableStateOf("") }
     var netPass by remember { mutableStateOf("") }
@@ -156,11 +175,41 @@ fun BrowserScreen(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { hasPermission = hasMediaPermission(context) }
 
-    LaunchedEffect(hasPermission) {
+// 本地视频的目录范围：首次进入弹选择器；之后按设置过滤
+    var localDirPicker by remember { mutableStateOf(false) }
+    var localDirOptions by remember { mutableStateOf<List<Pair<String, Int>>>(emptyList()) }
+    var localReloadTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(hasPermission, localReloadTick, settings.localVideoDirs.value, settings.localVideoDirsChosen.value) {
         if (hasPermission) {
-            localVideos = withContext(Dispatchers.IO) { queryLocalVideos(context) }
+            val chosenDirs =
+                if (settings.localVideoDirsChosen.value) parseLocalDirs(settings.localVideoDirs.value)
+                else emptyList()
+            localVideos = withContext(Dispatchers.IO) { queryLocalVideos(context, chosenDirs) }
+            if (!settings.localVideoDirsChosen.value) {
+                localDirOptions = withContext(Dispatchers.IO) { queryLocalVideoDirs(context) }
+                if (localDirOptions.isNotEmpty()) localDirPicker = true
+            }
         }
         localLoaded = true
+    }
+
+    if (localDirPicker) {
+        LocalDirPickerDialog(
+            options = localDirOptions,
+            initialSelected = parseLocalDirs(settings.localVideoDirs.value).toSet(),
+            onConfirm = { picked ->
+                settings.localVideoDirs.set(picked.joinToString("\n"))
+                settings.localVideoDirsChosen.set(true)
+                localDirPicker = false
+                localReloadTick++
+            },
+            onDismiss = {
+                // 直接关掉也算选过：保持"全部"，不每次进来都弹
+                settings.localVideoDirsChosen.set(true)
+                localDirPicker = false
+            },
+        )
     }
 
     // ---------- SAF 文件夹 ----------
@@ -174,6 +223,8 @@ fun BrowserScreen(
     }
     var folderTrail by remember { mutableStateOf<List<String>>(emptyList()) }
     var folderEntries by remember { mutableStateOf<List<Entry>>(emptyList()) }
+    /** folderEntries 属于哪个 docId */
+    var folderEntriesKey by remember { mutableStateOf("") }
     var folderLoading by remember { mutableStateOf(false) }
     val treePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -196,6 +247,7 @@ fun BrowserScreen(
         val docId = folderDocId ?: return@LaunchedEffect
         folderLoading = true
         folderEntries = withContext(Dispatchers.IO) { saf.list(tree, docId) }
+        folderEntriesKey = docId
         folderLoading = false
     }
 
@@ -209,6 +261,51 @@ fun BrowserScreen(
     var currentUrl by remember { mutableStateOf("") }
     var nasRoot by remember { mutableStateOf("") }
     var nasEntries by remember { mutableStateOf<List<Entry>>(emptyList()) }
+    /** nasEntries 属于哪个目录（避免恢复时列表里还是上一个目录的内容） */
+    var nasEntriesUrl by remember { mutableStateOf("") }
+
+    // 断开连接 = 一次新的会话：清掉记住的位置，重连后从第一行开始（这是预期行为，不是 bug）
+    LaunchedEffect(connected) {
+        if (!connected) {
+            nasScrollMemory.clear()
+            runCatching { nasGridState.scrollToItem(0) }
+            runCatching { nasListState.scrollToItem(0) }
+        }
+    }
+
+    // ---- 列表滚动位置：按目录记录，切目录/切 Tab 后恢复 ----
+    // 记录用 snapshotFlow（持续观察），恢复在条目加载后做——用状态索引当 key 是记不到的
+    // 先恢复、再开始记录：否则新列表还没测量时会把 0 记回记忆，恢复就永远落在第一行
+    LaunchedEffect(nasEntriesUrl, gridMode, nasEntries.size) {
+        if (nasEntriesUrl.isEmpty() || nasEntries.isEmpty()) return@LaunchedEffect
+        val remembered = nasScrollMemory[nasEntriesUrl]
+        if (remembered != null) {
+            val target = remembered.coerceIn(0, nasEntries.size - 1)
+            if (gridMode) nasGridState.scrollToItem(target) else nasListState.scrollToItem(target)
+            Diagnostics.log("Scroll", "恢复 url=" + nasEntriesUrl + " target=" + target + " size=" + nasEntries.size)
+            kotlinx.coroutines.delay(150)
+        }
+        snapshotFlow { if (gridMode) nasGridState.firstVisibleItemIndex else nasListState.firstVisibleItemIndex }
+            .collect { idx ->
+                if (nasEntries.isNotEmpty()) {
+                    nasScrollMemory[nasEntriesUrl] = idx
+                }
+            }
+    }
+
+    LaunchedEffect(folderEntriesKey, gridMode, folderEntries.size) {
+        if (folderEntriesKey.isEmpty() || folderEntries.isEmpty()) return@LaunchedEffect
+        val remembered = folderScrollMemory[folderEntriesKey]
+        if (remembered != null) {
+            val target = remembered.coerceIn(0, folderEntries.size - 1)
+            if (gridMode) folderGridState.scrollToItem(target) else folderListState.scrollToItem(target)
+            Diagnostics.log("Scroll", "恢复(文件夹) key=" + folderEntriesKey.takeLast(12) + " target=" + target)
+            kotlinx.coroutines.delay(150)
+        }
+        snapshotFlow { if (gridMode) folderGridState.firstVisibleItemIndex else folderListState.firstVisibleItemIndex }
+            .collect { idx -> if (folderEntries.isNotEmpty()) folderScrollMemory[folderEntriesKey] = idx }
+    }
+
     var nasError by remember { mutableStateOf<String?>(null) }
     var nasLoading by remember { mutableStateOf(false) }
     val showHidden = settings.showHidden
@@ -230,6 +327,7 @@ fun BrowserScreen(
         result
             .onSuccess {
                 nasEntries = it
+                nasEntriesUrl = currentUrl
                 // 注意：浏览不写登录页地址——地址只由「连接」写入，见 rememberNasAddress
                 // 整目录排进后台预热：可见项仍然优先，其余慢慢补，下次进来就是缓存
                 // 两个开关各自独立：开哪个就预热哪一类，都关就不读 NAS
@@ -480,6 +578,8 @@ fun BrowserScreen(
                                 EntryCollection(
                                     entries = shown,
                                     gridMode = gridMode,
+                                    gridState = localGridState,
+                                    listState = localListState,
                                     onClick = { playEntry(it, shown) },
                                 )
                             }
@@ -539,6 +639,8 @@ fun BrowserScreen(
                         EntryCollection(
                             entries = folderEntries,
                             gridMode = gridMode,
+                            gridState = folderGridState,
+                            listState = folderListState,
                             showThumb = true,
                             onClick = { entry ->
                                 if (entry.isDir) {
@@ -724,6 +826,8 @@ fun BrowserScreen(
                         EntryCollection(
                             entries = nasEntries,
                             gridMode = gridMode,
+                            gridState = nasGridState,
+                            listState = nasListState,
                             showThumb = true,
                             browser = browser,
                             nasThumb = settings.nasThumbnails.value,
@@ -900,6 +1004,9 @@ private fun EntryCollection(
     blocklist: String = "",
     /** 规则是否连子目录一起屏蔽 */
     blockSubdirs: Boolean = false,
+    /** 外部传入的滚动状态：切目录/切 Tab 后要能恢复位置 */
+    gridState: LazyGridState,
+    listState: LazyListState,
     onClick: (Entry) -> Unit,
 ) {
     val blockRules = remember(blocklist) { StringSetting.parse(blocklist) }
@@ -912,6 +1019,7 @@ private fun EntryCollection(
     }
     if (gridMode) {
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Adaptive(176.dp),
             contentPadding = PaddingValues(12.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -932,6 +1040,7 @@ private fun EntryCollection(
         }
     } else {
         LazyColumn(
+            state = listState,
             contentPadding = PaddingValues(vertical = 4.dp),
             modifier = Modifier.fillMaxSize(),
         ) {

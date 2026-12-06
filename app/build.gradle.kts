@@ -15,8 +15,8 @@ android {
         applicationId = "com.mxlike.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 74
-        versionName = "0.9.45"
+        versionCode = 75
+        versionName = "0.9.46"
     }
 
     // 按 ABI 出两个独立的包：arm64 给平板/手机，x86_64 给模拟器和 x86 设备（如 WSA）。

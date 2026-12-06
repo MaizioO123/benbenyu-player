@@ -47,14 +47,73 @@ fun isHiddenEntry(rawName: String): Boolean {
     return name.lowercase() in JUNK_NAMES
 }
 
-fun queryLocalVideos(context: Context): List<Entry> {
+/**
+ * 视频所在的目录键：API 29+ 用 `RELATIVE_PATH`（如 `Movies/`），
+ * 老系统没有这一列，就退回用 `DATA` 的父目录名（如 `Movies`），统一补成带尾斜杠的形式。
+ */
+private fun dirKeyOf(relativePath: String?, data: String?): String {
+    if (!relativePath.isNullOrBlank()) {
+        return relativePath.trim('/').let { if (it.isEmpty()) "" else "$it/" }
+    }
+    if (data.isNullOrBlank()) return ""
+    val cut = data.lastIndexOf('/')
+    if (cut <= 0) return ""
+    val parent = data.substring(0, cut)
+    val tail = parent.substringAfterLast('/')
+    return if (tail.isEmpty()) "" else "$tail/"
+}
+
+/** 目录列表解析：按行拆、保留大小写（MediaStore 的 RELATIVE_PATH 大小写敏感）。 */
+internal fun parseLocalDirs(raw: String): List<String> =
+    raw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+
+/** 媒体库里所有「有视频的目录」以及各自的数量，用于让用户挑选扫描范围。 */
+fun queryLocalVideoDirs(context: Context): List<Pair<String, Int>> {
+    val counts = LinkedHashMap<String, Int>()
+    val projection = if (android.os.Build.VERSION.SDK_INT >= 29) {
+        arrayOf(MediaStore.Video.Media.RELATIVE_PATH)
+    } else {
+        arrayOf(MediaStore.Video.Media.DATA)
+    }
+    val cursor = runCatching {
+        context.contentResolver.query(
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            projection,
+            null,
+            null,
+            null,
+        )
+    }.getOrNull() ?: return emptyList()
+    cursor.use { c ->
+        val col = c.getColumnIndex(projection[0])
+        if (col < 0) return emptyList()
+        while (c.moveToNext()) {
+            val key = if (android.os.Build.VERSION.SDK_INT >= 29) {
+                dirKeyOf(c.getString(col), null)
+            } else {
+                dirKeyOf(null, c.getString(col))
+            }
+            if (key.isEmpty()) continue
+            counts[key] = (counts[key] ?: 0) + 1
+        }
+    }
+    return counts.entries.sortedBy { it.key }.map { it.key to it.value }
+}
+
+/**
+ * 查询本地视频。
+ * @param dirs 只显示这些目录（**含子目录**）里的视频；空 = 全部，保持旧行为
+ */
+fun queryLocalVideos(context: Context, dirs: List<String> = emptyList()): List<Entry> {
     val result = mutableListOf<Entry>()
+    val modern = android.os.Build.VERSION.SDK_INT >= 29
     val projection = arrayOf(
         MediaStore.Video.Media._ID,
         MediaStore.Video.Media.DISPLAY_NAME,
         MediaStore.Video.Media.SIZE,
         MediaStore.Video.Media.DURATION,
         MediaStore.Video.Media.DATE_ADDED,
+        if (modern) MediaStore.Video.Media.RELATIVE_PATH else MediaStore.Video.Media.DATA,
     )
     val cursor = runCatching {
         context.contentResolver.query(
@@ -72,9 +131,20 @@ fun queryLocalVideos(context: Context): List<Entry> {
         val sizeColumn = c.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
         val durationColumn = c.getColumnIndex(MediaStore.Video.Media.DURATION)
         val dateColumn = c.getColumnIndex(MediaStore.Video.Media.DATE_ADDED)
+        val dirColumn = c.getColumnIndex(if (modern) MediaStore.Video.Media.RELATIVE_PATH else MediaStore.Video.Media.DATA)
+        val wanted = dirs.toSet()
         while (c.moveToNext()) {
             val name = c.getString(nameColumn) ?: "视频"
             if (isHiddenEntry(name)) continue
+            // 勾选的目录**包含其子目录**（选 Movies/ 也带出 Movies/TestFolder/）
+            if (wanted.isNotEmpty()) {
+                val key = if (dirColumn < 0) "" else dirKeyOf(
+                    if (modern) c.getString(dirColumn) else null,
+                    if (modern) null else c.getString(dirColumn),
+                )
+                val hit = wanted.any { sel -> key == sel || key.startsWith(sel) }
+                if (!hit) continue
+            }
             val id = c.getLong(idColumn)
             val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
             result.add(

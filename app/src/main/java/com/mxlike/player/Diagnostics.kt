@@ -218,17 +218,39 @@ object Diagnostics {
             sb.append("\n---- vlc log (tail) ----\n")
             sb.append(if (text.length > SHARE_LIMIT) text.takeLast(SHARE_LIMIT) else text)
         }
+        val raw = sb.toString()
+        // 出口闸门：即使前面某一环漏了脱敏，这里也要拦住
+        val known = runCatching { SecureStore.loadPassword(context) }.getOrDefault("")
+        val guarded = guardSecrets(raw, listOf(known))
+        if (guarded != raw) {
+            write("Guard", "导出前发现疑似凭据，已替换为 ***（长度 " + raw.length + " → " + guarded.length + "）")
+        }
         write(
             "Share",
-            "生成分享文本 " + sb.length + " 字符；关键记录 " + keyLines.size + " 行（" +
+            "生成分享文本 " + guarded.length + " 字符；关键记录 " + keyLines.size + " 行（" +
                 if (keyLines.isEmpty()) "无" else "最早 " + keyLines.first().take(19) + "，最晚 " + keyLines.last().take(19) + "）",
         )
-        return sb.toString()
+        return guarded
     }
 
     /** 把 URL 里的 `用户:密码@` 脱敏。诊断包里绝不能出现 NAS 密码。 */
     internal fun maskCredentials(text: String): String =
         text.replace(Regex("//[^/@\\s]+:[^/@\\s]+@"), "//***:***@")
+
+    /**
+     * 导出前的最后一道闸：**能离开设备的文本里不允许出现凭据**。
+     *
+     * 覆盖三类：URL 里的 `user:pass@`、`password=`/`pwd=` 后面的值、以及调用方给出的已知口令
+     * （应用里用 SecureStore 里存着的 NAS 密码）。纯函数，便于单测。
+     */
+    internal fun guardSecrets(text: String, knownSecrets: List<String> = emptyList()): String {
+        var out = maskCredentials(text)
+        out = out.replace(Regex("(?i)(password|passwd|pwd)\\s*=\\s*[^\\s&\"'<>]+"), "$1=***")
+        knownSecrets.filter { it.length >= 4 }.forEach { secret ->
+            if (out.contains(secret)) out = out.replace(secret, "***")
+        }
+        return out
+    }
 
     private fun write(tag: String, message: String) {
         val file = logFile ?: return

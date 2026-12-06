@@ -83,6 +83,8 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
     // null = 顶层分类列表；否则显示该分类的细则页
     var section by remember { mutableStateOf<SettingsSection?>(null) }
     var confirmClearHistory by remember { mutableStateOf(false) }
+    var showDirPicker by remember { mutableStateOf(false) }
+    var dirOptions by remember { mutableStateOf<List<Pair<String, Int>>>(emptyList()) }
     var showDiag by remember { mutableStateOf(false) }
     BackHandler { if (section != null) section = null else onBack() }
 
@@ -622,6 +624,22 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
             }
             if (section == SettingsSection.BROWSE) {
             item {
+                Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
+                    Text("本地视频目录", fontSize = 15.sp)
+                    val dirsText = parseLocalDirs(settings.localVideoDirs.value)
+                    Text(
+                        text = if (!settings.localVideoDirsChosen.value) "未选择（显示全部）"
+                        else if (dirsText.isEmpty()) "未限制（显示全部）"
+                        else dirsText.joinToString("、"),
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(onClick = { showDirPicker = true }) {
+                        Text("选择目录", fontSize = 13.sp, color = Color(0xFF29B6F6))
+                    }
+                }
+            }
+            item {
                 SwitchRow(
                     title = "显示隐藏项",
                     subtitle = "开关控制 . 开头的条目与 Thumbs.db",
@@ -672,6 +690,26 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
             }
             }
         }
+    }
+
+    if (showDirPicker) {
+        LaunchedEffect(showDirPicker) {
+            if (dirOptions.isEmpty()) {
+                dirOptions = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    queryLocalVideoDirs(context)
+                }
+            }
+        }
+        LocalDirPickerDialog(
+            options = dirOptions,
+            initialSelected = parseLocalDirs(settings.localVideoDirs.value).toSet(),
+            onConfirm = { picked ->
+                settings.localVideoDirs.set(picked.joinToString("\n"))
+                settings.localVideoDirsChosen.set(true)
+                showDirPicker = false
+            },
+            onDismiss = { showDirPicker = false },
+        )
     }
 
     if (showDiag) {
