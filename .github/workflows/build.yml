@@ -27,9 +27,22 @@ jobs:
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
 
+      # 纯逻辑单元测试（不需要模拟器，几十秒）。挂了就是逻辑回归，别合并。
+      - name: Unit tests
+        run: ./gradlew :app:testArm64DebugUnitTest --stacktrace --no-daemon
+
+      - name: Upload unit test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: app/build/reports/tests/testArm64DebugUnitTest
+          if-no-files-found: ignore
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
+          # 两个 flavor 分别输出在 arm64/debug 与 x86/debug 下
           name: app-debug
-          path: app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/**/*.apk
           if-no-files-found: error
