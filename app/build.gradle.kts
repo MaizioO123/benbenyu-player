@@ -15,8 +15,8 @@ android {
         applicationId = "com.mxlike.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 67
-        versionName = "0.9.38"
+        versionCode = 74
+        versionName = "0.9.45"
     }
 
     // 按 ABI 出两个独立的包：arm64 给平板/手机，x86_64 给模拟器和 x86 设备（如 WSA）。
@@ -105,4 +105,8 @@ dependencies {
 
     implementation("eu.agno3.jcifs:jcifs-ng:2.1.10")
     implementation("org.slf4j:slf4j-nop:1.7.36")
+
+    // 纯逻辑单元测试（JVM，不需要设备）
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlin:kotlin-test-junit:1.9.24")
 }

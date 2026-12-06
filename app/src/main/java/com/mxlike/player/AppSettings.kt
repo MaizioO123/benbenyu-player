@@ -188,43 +188,9 @@ class IntSetting(
  * - 打开「包含子目录」：整条路径包含规则就算，命中目录下的所有内容都不取图。
  */
 object CoverBlock {
-    fun isBlocked(entry: Entry, rules: List<String>, includeSubdirs: Boolean): Boolean {
-        if (rules.isEmpty()) return false
-        val name = entry.name.lowercase()
-        val path = entry.path.trimEnd('/').lowercase()
-        return rules.any { rule ->
-            if (includeSubdirs) {
-                path.contains(rule)
-            } else {
-                // 只看这一层：名字命中，或路径正好以规则结尾（`sth/1` 这种指向某一层的写法）
-                matchesToken(name, rule) || endsWithToken(path, rule)
-            }
-        }
-    }
-
-    /**
-     * 词的匹配：中文规则直接按「包含」算（`私人` 要能命中 `私人收藏`）；
-     * 纯英文/数字规则要求前后不是字母数字——否则 `eva` 会把 `Evangelion` 也屏蔽掉。
-     */
-    private fun matchesToken(hay: String, rule: String): Boolean {
-        if (hay == rule) return true
-        if (rule.any { it.code > 0x2E80 }) return hay.contains(rule)
-        var i = hay.indexOf(rule)
-        while (i >= 0) {
-            val beforeOk = i == 0 || !hay[i - 1].isLetterOrDigit()
-            val end = i + rule.length
-            val afterOk = end >= hay.length || !hay[end].isLetterOrDigit()
-            if (beforeOk && afterOk) return true
-            i = hay.indexOf(rule, i + 1)
-        }
-        return false
-    }
-
-    private fun endsWithToken(hay: String, rule: String): Boolean {
-        if (!hay.endsWith(rule)) return false
-        val start = hay.length - rule.length
-        return start == 0 || !hay[start - 1].isLetterOrDigit() || hay[start - 1] == '/'
-    }
+    /** 规则匹配的实现在 CoverRule（纯逻辑，有单测）。 */
+    fun isBlocked(entry: Entry, rules: List<String>, includeSubdirs: Boolean): Boolean =
+        CoverRule.isBlocked(entry.name, entry.path, rules, includeSubdirs)
 }
 
 class StringSetting(

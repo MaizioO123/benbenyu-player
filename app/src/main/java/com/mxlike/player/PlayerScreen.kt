@@ -998,6 +998,7 @@ fun PlayerScreen(
                                 engine.mediaInfo().map { it.label to it.value },
                             )
                             Diagnostics.captureLogcat("画面异常")
+                            engine.probeCurrentSource("用户标记")
                             runCatching {
                                 Toast.makeText(context, "已写入诊断日志", Toast.LENGTH_SHORT).show()
                             }

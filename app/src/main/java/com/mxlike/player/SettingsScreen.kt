@@ -41,6 +41,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import android.widget.Toast
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -79,6 +83,7 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
     // null = 顶层分类列表；否则显示该分类的细则页
     var section by remember { mutableStateOf<SettingsSection?>(null) }
     var confirmClearHistory by remember { mutableStateOf(false) }
+    var showDiag by remember { mutableStateOf(false) }
     BackHandler { if (section != null) section = null else onBack() }
 
     Column(
@@ -629,15 +634,29 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
             if (section == SettingsSection.ABOUT) {
             item {
                 Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
-                    TextButton(
-                        onClick = {
-                            runCatching { context.startActivity(Diagnostics.shareIntent(context)) }
-                        },
-                    ) {
-                        Text("分享诊断日志", fontSize = 13.sp)
+                    Row {
+                        TextButton(onClick = { showDiag = true }) {
+                            Text("查看诊断日志", fontSize = 13.sp)
+                        }
+                        TextButton(
+                            onClick = {
+                                // 分享失败要能看见原因：OEM 分享面板上出现过"点了完全没反应"
+                                val result = runCatching { context.startActivity(Diagnostics.shareIntent(context)) }
+                                result.onFailure { e ->
+                                    Diagnostics.log("Share", "分享失败：" + e.javaClass.simpleName + " " + (e.message ?: ""))
+                                    Toast.makeText(
+                                        context,
+                                        "分享打不开（" + (e.message ?: e.javaClass.simpleName) + "），请用「查看诊断日志」复制",
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            },
+                        ) {
+                            Text("分享诊断日志", fontSize = 13.sp)
+                        }
                     }
                     Text(
-                        "记录播放过程、解码器与画面输出状态（不含画面和文件内容），排查黑屏类问题用",
+                        "记录播放过程、解码器与画面输出状态（不含画面和文件内容）。分享打不开时用「查看诊断日志」直接复制全文",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -653,6 +672,48 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
             }
             }
         }
+    }
+
+    if (showDiag) {
+        val diagFull = remember { Diagnostics.shareText(context) }
+        // 关键记录在最前面，所以显示前 4 万字符足够排查；完整内容用「复制全部」
+        val diagText = if (diagFull.length > 40000) diagFull.take(40000) + "\n…（显示前 40000 字符，共 " + diagFull.length + "，完整内容请用「复制全部」）" else diagFull
+        AlertDialog(
+            onDismissRequest = { showDiag = false },
+            title = { Text("诊断日志（" + diagFull.length + " 字符）", fontSize = 16.sp) },
+            text = {
+                Column(modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    SelectionContainer {
+                        Text(diagText, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            },
+            confirmButton = {
+                Row {
+                    TextButton(onClick = {
+                        runCatching {
+                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                                as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("诊断日志", diagFull))
+                        }
+                        Toast.makeText(context, "已复制 " + diagFull.length + " 字符", Toast.LENGTH_SHORT).show()
+                    }) {
+                        Text("复制全部", color = Color(0xFF29B6F6))
+                    }
+                    TextButton(onClick = {
+                        val r = runCatching { context.startActivity(Diagnostics.shareIntent(context)) }
+                        r.onFailure { e ->
+                            Toast.makeText(context, "分享打不开：" + (e.message ?: e.javaClass.simpleName), Toast.LENGTH_LONG).show()
+                        }
+                    }) {
+                        Text("分享", color = Color(0xFF29B6F6))
+                    }
+                    TextButton(onClick = { showDiag = false }) {
+                        Text("关闭", color = Color(0xFF29B6F6))
+                    }
+                }
+            },
+        )
     }
 
     if (confirmClearHistory) {

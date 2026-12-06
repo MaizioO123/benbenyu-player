@@ -234,52 +234,25 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
     /** 心跳里的卡死检测：连续几次心跳位置没动。 */
     private var lastHeartbeatPos = -1L
 
-    /**
-     * 见过的最大总时长。SMB 上的 MP4（moov 在尾部）`mediaPlayer.length` 会来回跳，
-     * 实测同一个文件依次报过 3:04:41 / 2:04:44 / 2:42:22。取最大值可以让进度条和
-     * seek 钳制不被"变短"的时长带跑，也是判断 EndReached 是否误报的依据。
-     */
-    private var bestKnownDurationMs = 0L
+    /** 时长冻结器（纯逻辑，见 DurationKeeper 及其单测）。 */
+    private val durationKeeper = DurationKeeper()
 
-    /** libVLC 上一次报的原始时长，用来发现跳变（仅用于诊断日志）。 */
-    private var lastRawDurationMs = 0L
 
     /** 最后已知的播放位置（heartbeat / seek 更新），用于从 Ended 状态恢复。 */
     private var lastKnownPosMs = 0L
 
-    /** 待执行的合并 seek 目标（-1 表示没有）。 */
-    private var pendingSeekMs = -1L
+    /** seek 节流状态机（纯逻辑，见 SeekCoalescer 及其单测）。 */
+    private val seekCoalescer = SeekCoalescer()
 
-    /** 上次真正下发 seek 的时间，用于判断"是不是连点"。 */
-    private var lastSeekIssuedAtMs = 0L
+    /** 是否已把节流定时器挂上去（避免重复 post）。 */
+    private var seekTimerPosted = false
 
-    /** 这一轮合并掉了多少个请求（仅用于日志）。 */
-    private var coalescedSeekCount = 0
-
-    /** 是否已经有排队中的执行任务（节流用，不重置计时器）。 */
-    private var seekScheduled = false
-
-    /**
-     * 节流间隔：连点期间最多每 400ms 真正下发一次 seek（永远用最新的目标）。
-     * 注意是"节流"不是"防抖"——定时器不重置，否则每个请求都会把上一个挤掉，
-     * 结果还是一个请求一次跳（实测双击间隔 450ms 时就是这样）。
-     */
-    private val SEEK_COALESCE_MS = 400L
-
-    /**
-     * "上一次 seek 还没稳定"的判定窗口。双击快进的间隔实测 450~600ms（手势要等双击判定），
-     * 窗口必须比它宽，否则每次双击都各自下发、等于没合并。跳转后画面稳定通常也要几百毫秒，
-     * 所以这个值同时也是"别在上一次跳转还在缓冲时又压一次"的间隔。
-     */
-    private val SEEK_SETTLE_MS = 650L
-
-    /** 合并窗口到点后执行 [pendingSeekMs]。 */
-    private val seekCoalescer = object : Runnable {
+    /** 节流定时器到点：下发最新目标。 */
+    private val seekCoalescerTask = object : Runnable {
         override fun run() {
-            seekScheduled = false
+            seekTimerPosted = false
             if (released) return
-            val target = pendingSeekMs
-            pendingSeekMs = -1L
+            val target = seekCoalescer.fire()
             if (target >= 0) performSeek(target)
         }
     }
@@ -330,6 +303,14 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
     private fun storedSpeedForCurrent(): Float = if (storedSpeed > 0f) storedSpeed else 1f
     private var released = false
     private var pendingResume = 0L
+
+    /**
+     * 这次打开媒体时要直接落在的毫秒位置（0 = 从头）。
+     *
+     * 用 libVLC 的 `:start-time` 选项让解复用器**打开时就定位**，而不是"先播 0 秒再 seek"——
+     * 后者就是回前台重建时看到的"先跳到开头再跳回来"。
+     */
+    private var startAtMs = 0L
     private var resumeApplied = true
     private var resumeOnFocusGain = false
     private var volumeBeforeDuck = -1
@@ -422,7 +403,8 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         if (settings.fastSeek.value) {
             options.add("--input-fast-seek")
         }
-        // 调试包多打一层 libVLC 日志，诊断时能抄进 logcat（见 Diagnostics.captureLogcat）
+        // libVLC 的详细日志会把带凭据的 MRL 原样打出来（含明文密码），诊断包里不开；
+        // 真需要时只在调试构建里开（BuildConfig.DEBUG）。
         if (BuildConfig.DEBUG) {
             options.add("--verbose=2")
         }
@@ -454,6 +436,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             MediaPlayer.Event.Vout -> {
                 if (!voutSeen) {
                     voutSeen = true
+                    freezeDurationIfReady()
                     Diagnostics.log("Event", "第一次 Vout：视频输出已建立")
                     logTrackSnapshot("Vout")
                 }
@@ -764,6 +747,39 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
      * 从文件选择器 / 设置 / 后台回来：先把画面修好，再恢复播放。
      * 顺序反了就是「黑屏有声音」——之前加载外挂字幕返回后黑屏就是这个原因。
      */
+        /** 回前台主动重建 SMB 播放是否已排队（避免重复）。 */
+    private var foregroundRebuildScheduled = false
+
+    /**
+     * 方案 A：回前台时主动重建 SMB 播放。
+     *
+     * 依据真机日志：切后台期间系统会掐断 libVLC 持有的 SMB 连接
+     * （`smb2_service failed … Software caused connection abort(103)` / `STATUS_CANCELLED`），
+     * 而 libVLC 不会重连；之后用户快进就会读到死连接，被解复用器当成文件结束（`(eof?)`）→ 假 EndReached。
+     * 主动重建一次（1~2 秒，可预期）比"看几秒后随便一次快进就炸出中断"更好。
+     */
+    private fun scheduleForegroundSmbRebuild() {
+        val src = currentSource ?: return
+        if (!src.startsWith("smb://", ignoreCase = true)) return
+        val pos = currentPosition()
+        if (pos < 2_000L) return
+        if (foregroundRebuildScheduled) return
+        foregroundRebuildScheduled = true
+        mainHandler.postDelayed({
+            foregroundRebuildScheduled = false
+            if (released) return@postDelayed
+            val s = currentSource ?: return@postDelayed
+            if (!s.startsWith("smb://", ignoreCase = true)) return@postDelayed
+            // 用户已经在拖动进度条：让用户操作先走，别抢
+            if (SystemClock.elapsedRealtime() - lastSeekAtMs < 800) return@postDelayed
+            val p = currentPosition()
+            if (p < 2_000L) return@postDelayed
+            Diagnostics.log("Recover", "回前台主动重建 SMB 播放：pos=" + formatDurationMs(p))
+            retryResumeMs = p
+            start(s, null)
+        }, 1_500)
+    }
+
     fun onReturnToForeground(shouldPlay: Boolean) {
         if (released) return
         Diagnostics.log(
@@ -779,6 +795,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
                 requestFocus()
                 mediaPlayer.play()
                 armVoutWatchdog()
+                scheduleForegroundSmbRebuild()
             }
             return
         }
@@ -787,6 +804,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         // surface 可能还在重建，先让 surfaceCreated 回调去重挂，这里再兜两次
         mainHandler.postDelayed({ reattachVideo("回前台+250ms") }, 250)
         mainHandler.postDelayed({ reattachVideo("回前台+900ms") }, 900)
+        if (shouldPlay) scheduleForegroundSmbRebuild()
     }
 
     /** 窗口尺寸变化后（旋转、分屏）重新套用比例。 */
@@ -1093,17 +1111,18 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         stallRecoveryCount = 0
         lastHeartbeatPos = -1L
         lastSeekTargetMs = -1L
-        bestKnownDurationMs = 0L
-        lastRawDurationMs = 0L
+        durationKeeper.reset()
+        resolveAuthoritativeDuration(source)
         lastKnownPosMs = 0L
         bogusEndCount = 0
-        pendingSeekMs = -1L
-        coalescedSeekCount = 0
-        mainHandler.removeCallbacks(seekCoalescer)
+        seekCoalescer.reset()
+        seekTimerPosted = false
+        mainHandler.removeCallbacks(seekCoalescerTask)
         clearAbLoop()
         externalAudioNames.clear()
         externalSubtitleNames.clear()
         resumeApplied = pendingResume <= RESUME_THRESHOLD_MS
+        startAtMs = if (pendingResume > RESUME_THRESHOLD_MS) pendingResume else 0L
 
         Diagnostics.log(
             "Start",
@@ -1341,6 +1360,11 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             // SMB 单独一份缓存：seek 后要重新填充的量，直接决定"跳转完多久出画面"
             media.addOption(":smb-caching=${settings.smbCachingMs.value}")
         }
+        if (startAtMs > 0) {
+            // 打开即定位：避免"先出 0 秒的画面再跳到目标位置"的可见跳转
+            media.addOption(":start-time=" + String.format(java.util.Locale.US, "%.3f", startAtMs / 1000.0))
+            Diagnostics.log("Resume", "打开即定位 start-time=" + formatDurationMs(startAtMs))
+        }
         return media
     }
 
@@ -1433,22 +1457,31 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
     private fun handleEndReached() {
         val pos = currentPosition()
         val total = duration()
+        val premature = durationKeeper.looksPremature(pos, 60_000L)
         // 离结尾还差一分钟以上就报 EndReached，几乎肯定是误报（SMB + MP4 上 length 会乱跳）。
         // 这时不能当成"播完"：既不能清进度、跳下一集，也不能让播放器停在 Ended 状态
         // （Ended 下 play() 是空操作，用户按播放键会毫无反应）。按"播放中断"重开回到原位置。
-        if (total > 0 && pos > 0 && pos < total - 60_000) {
+        if (total > 0 && pos > 0 && premature) {
+            val st = runCatching { mediaPlayer.playerState }.getOrDefault(-1)
+            val rawLen = runCatching { mediaPlayer.length }.getOrDefault(-1L)
+            val playing = runCatching { mediaPlayer.isPlaying }.getOrDefault(false)
             Diagnostics.log(
                 "Event",
-                "EndReached 误报：pos=" + pos + "ms / 总长 " + total + "ms，按中断处理（第 " + (bogusEndCount + 1) + " 次）",
+                "EndReached 误报：pos=" + pos + "ms / 总长 " + total + "ms（libVLC 报价 " + rawLen +
+                    "）state=" + st + " isPlaying=" + playing +
+                    "，按中断处理（第 " + (bogusEndCount + 1) + " 次）",
             )
+            // —— 取证：这一刻网络/NAS 通不通？libVLC 那边发生了什么？ ——
+            currentSource?.let { SmbProbe.probe(it, "假 EOF") }
+            Diagnostics.captureLogcat("假 EOF")
             val source = currentSource
-            if (source != null && bogusEndCount < 2) {
+            if (source != null && bogusEndCount < 1) {
                 bogusEndCount++
                 retryResumeMs = pos
                 notice = "播放中断，正在回到原位置"
                 start(source, null)
             } else if (errorMessage == null) {
-                errorMessage = "播放反复中断：可以试试「改用软解重试」或重新打开视频"
+                errorMessage = "播放反复中断：这里可能是读取问题，试试「改用软解重试」或稍后再点播放"
             }
             return
         }
@@ -1468,9 +1501,22 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         }
     }
 
-    private fun applyResumeIfNeeded() {
+        private fun applyResumeIfNeeded() {
         if (resumeApplied) return
         val resume = pendingResume
+        if (startAtMs > 0) {
+            // 已经用 :start-time 直接打开了；这里只做一次偏差校正，防止某些容器忽略该选项
+            mainHandler.postDelayed({
+                if (released) return@postDelayed
+                val now = currentPosition()
+                if (now > 0 && kotlin.math.abs(now - resume) > 5_000L) {
+                    Diagnostics.log("Resume", "start-time 未生效，补一次 seek：现在 " + formatDurationMs(now))
+                    mediaPlayer.time = resume
+                }
+                resumeApplied = true
+            }, 1_200)
+            return
+        }
         var attempts = 0
         val task = object : Runnable {
             override fun run() {
@@ -1491,51 +1537,14 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         mainHandler.postDelayed(task, 300)
     }
 
-    /**
-     * 把凭据塞进 URL 的 authority 段（`scheme://user:pass@host/path`）。
-     *
-     * 关键是**只判断 authority 段里有没有 `@`**：路径里带 `@`（文件名 `a@b.mp4`）
-     * 不能当成"已经有凭据"，那个 bug 让整类文件播不了。
-     */
-    private fun withCredentials(input: String, user: String, password: String): String {
-        if (user.isEmpty()) return input
-        val sep = input.indexOf("://")
-        if (sep < 0) return input
-        val schemeEnd = sep + 3
-        val rest = input.substring(schemeEnd)
-        val authorityEnd = rest.indexOf('/').let { if (it < 0) rest.length else it }
-        if (rest.substring(0, authorityEnd).contains("@")) return input
-        val auth = Uri.encode(user) + ":" + Uri.encode(password)
-        return input.substring(0, schemeEnd) + auth + "@" + rest
-    }
+    // 地址拼装/编码的实现在 SmbUrl（纯逻辑，有单测覆盖历史 bug）
+    private fun withCredentials(input: String, user: String, password: String): String =
+        SmbUrl.withCredentials(input, user, password)
 
-    private fun buildSmbMrl(input: String, user: String, password: String): String {
-        if (user.isEmpty()) return input
-        if (!input.startsWith("smb://", ignoreCase = true)) return input
-        val rest = input.substring("smb://".length)
-        // 只有当 @ 出现在「主机名那一段」（authority）里才算已经带了凭据。
-        // 以前这里是 rest.contains("@")：文件名里带 @（比如 … AVC@Hi10P ….mkv）
-        // 就会被误判成「已有凭据」，于是 MRL 里没有用户名密码，libVLC 匿名连接，
-        // 服务器回 STATUS_ACCESS_DENIED，表现为「这个文件夹不能播放」。
-        val authorityEnd = rest.indexOf('/').let { if (it < 0) rest.length else it }
-        if (rest.substring(0, authorityEnd).contains("@")) return input
-        val auth = Uri.encode(user) + ":" + Uri.encode(password)
-        return "smb://" + auth + "@" + rest
-    }
+    private fun buildSmbMrl(input: String, user: String, password: String): String =
+        SmbUrl.buildSmbMrl(input, user, password)
 
-    /** 把路径中的空格/中文等按 RFC 编码，保留 scheme、authority 与分隔符。 */
-    private fun encodePath(url: String): String {
-        val schemeEnd = url.indexOf("://")
-        if (schemeEnd < 0) return url
-        val pathStart = url.indexOf('/', schemeEnd + 3)
-        if (pathStart < 0) return url
-        val head = url.substring(0, pathStart)
-        val path = url.substring(pathStart)
-        val encoded = path.split('/').joinToString("/") { segment ->
-            if (segment.isEmpty()) segment else Uri.encode(segment)
-        }
-        return head + encoded
-    }
+    private fun encodePath(url: String): String = SmbUrl.encodePath(url)
 
     // ---------- 画面比例 ----------
 
@@ -1740,6 +1749,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             if (released) return
             if (!mediaPlayer.isPlaying) return
             val pos = runCatching { mediaPlayer.time }.getOrDefault(0L)
+            if (!durationKeeper.isFrozen) freezeDurationIfReady()
             val stalled = pos > 0L && pos == lastHeartbeatPos
             lastHeartbeatPos = pos
             if (pos > 0L) lastKnownPosMs = pos
@@ -1770,13 +1780,24 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
      * 先等两个心跳（给 SMB 缓冲留时间），还不动就自动重跳，最多两次，再不行提示用户。
      */
     private fun onStall(pos: Long) {
+        val state = runCatching { mediaPlayer.playerState }.getOrDefault(-1)
+        val now = runCatching { mediaPlayer.time }.getOrDefault(-1L)
+        val len = runCatching { mediaPlayer.length }.getOrDefault(-1L)
+        val playing = runCatching { mediaPlayer.isPlaying }.getOrDefault(false)
         Diagnostics.log(
             "Stall",
-            "位置没动 " + pos + "ms（连续 " + stallTicks + " 次心跳）voutSeen=" + voutSeen +
+            "位置没动 " + pos + "ms（连续 " + stallTicks + " 次心跳）" +
+                "state=" + state + " time=" + now + " length=" + len + " isPlaying=" + playing +
+                " voutSeen=" + voutSeen +
+                " 视频轨=" + (runCatching { mediaPlayer.videoTracks?.size ?: 0 }.getOrDefault(0)) +
                 " 最近 seek=" + (if (lastSeekTargetMs >= 0) formatDurationMs(lastSeekTargetMs) else "-") +
                 " 距今 " + (SystemClock.elapsedRealtime() - lastSeekAtMs) + "ms" +
                 " 已恢复 " + stallRecoveryCount + " 次",
         )
+        if (stallTicks == 1) {
+            // 取证：位置第一次不动时，用我们自己的 jcifs 探一下同一个文件，判断是网络还是 libVLC
+            currentSource?.let { SmbProbe.probe(it, "卡死") }
+        }
         if (stallTicks < 2) return
         if (stallRecoveryCount >= 2) {
             if (errorMessage == null) errorMessage = "画面卡住了：可以试试「改用软解重试」或重新打开视频"
@@ -1922,8 +1943,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             ?: "外挂文件"
 
     /** MRL 的最后一段是百分号编码的，显示前要解回来（中文/括号/空格都会编码）。 */
-    private fun decodedFileNameOf(raw: String): String =
-        Uri.decode(raw.substringAfterLast('/'))
+    private fun decodedFileNameOf(raw: String): String = SmbUrl.decodedFileName(raw)
 
     /** 加了外挂轨道后 AS 是异步出现的，延迟一点比对 id 差值来打"外挂"标记。 */
     private fun scheduleExternalMark(isAudio: Boolean, before: Set<Int>, names: List<String>) {
@@ -1995,17 +2015,42 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
     fun duration(): Long {
         if (released) return 0L
         val raw = runCatching { mediaPlayer.length }.getOrDefault(0L).coerceAtLeast(0L)
-        if (raw > 0 && lastRawDurationMs > 0 && kotlin.math.abs(raw - lastRawDurationMs) > 5_000) {
-            // 排查"跳到一半停了"这类问题：libVLC 报的总时长跳变会直接影响 seek 钳制与播完判断
+        if (!durationKeeper.isFrozen && voutSeen) freezeDurationIfReady()
+        if (durationKeeper.shouldLogMismatch(raw)) {
             Diagnostics.log(
                 "Duration",
-                "总时长跳变 " + formatDurationMs(lastRawDurationMs) + " → " + formatDurationMs(raw) +
-                    "（取最大值 " + formatDurationMs(maxOf(bestKnownDurationMs, raw)) + "）",
+                "libVLC 报价 " + formatDurationMs(raw) + " 与冻结值 " + formatDurationMs(durationKeeper.frozenMs) + " 相差超过 10%",
             )
         }
-        if (raw > 0) lastRawDurationMs = raw
-        if (raw > bestKnownDurationMs) bestKnownDurationMs = raw
-        return if (bestKnownDurationMs > 0) bestKnownDurationMs else raw
+        return durationKeeper.effective(raw)
+    }
+
+    /** 读缓存的时长（上次播放时冻结下来的值），命中就不再依赖 libVLC。 */
+    private fun resolveAuthoritativeDuration(source: String) {
+        val cached = prefs.getLong(durationKey(source), 0L)
+        if (durationKeeper.adoptCached(cached)) {
+            Diagnostics.log("Duration", "用缓存时长 " + formatDurationMs(cached))
+        }
+    }
+
+    /**
+     * 冻结时长：取 libVLC **解析完成之后**报的值（Vout 那一刻它已经把 moov 读完了），
+     * 之后不再采用它的报价。libVLC 在拿不到索引时会报 0 而不是报个假值，所以首值可信。
+     */
+    private fun freezeDurationIfReady() {
+        val raw = runCatching { mediaPlayer.length }.getOrDefault(0L)
+        if (durationKeeper.freezeIfReady(raw, voutSeen)) {
+            persistDuration(raw)
+            Diagnostics.log("Duration", "冻结时长 " + formatDurationMs(raw) + "（来源：libVLC 解析完成后的值）")
+        }
+    }
+
+    private fun durationKey(source: String): String = "dur_" + key(source)
+
+    private fun persistDuration(ms: Long) {
+        if (ms <= 0) return
+        val source = currentSource ?: return
+        prefs.edit().putLong(durationKey(source), ms).apply()
     }
 
     fun isPlaying(): Boolean = !released && mediaPlayer.isPlaying
@@ -2058,22 +2103,15 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         lastSeekTargetMs = target
         lastKnownPosMs = target
         val now = SystemClock.elapsedRealtime()
-        // 距上次真正下发超过两个窗口，说明不是连点，直接跳，保持单次跳转的即时感
-        if (now - lastSeekIssuedAtMs > SEEK_SETTLE_MS) {
-            pendingSeekMs = -1L
-            coalescedSeekCount = 0
-            seekScheduled = false
-            mainHandler.removeCallbacks(seekCoalescer)
+        if (seekCoalescer.offer(target, now)) {
+            mainHandler.removeCallbacks(seekCoalescerTask)
             performSeek(target)
             return
         }
-        pendingSeekMs = target
-        coalescedSeekCount++
-        // 关键：已经有排队中的定时器就不重置，保证"每 400ms 最多一次"，
-        // 而不是"每次请求都把上一次推迟"的防抖语义。
-        if (!seekScheduled) {
-            seekScheduled = true
-            mainHandler.postDelayed(seekCoalescer, SEEK_COALESCE_MS)
+        // 已排队：只有定时器还没挂时才挂一次（节流，不重置计时）
+        if (seekCoalescer.isTimerArmed && !seekTimerPosted) {
+            seekTimerPosted = true
+            mainHandler.postDelayed(seekCoalescerTask, seekCoalescer.windowMs)
         }
     }
 
@@ -2081,17 +2119,24 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
     private fun performSeek(target: Long) {
         if (released) return
         val from = currentPosition()
+        val merged = seekCoalescer.takeCoalescedCount()
         Diagnostics.log(
             "Seek",
             "跳到 " + formatDurationMs(target) + "（原 " + formatDurationMs(from) + "）pos=" + target +
-                if (coalescedSeekCount > 1) "  合并 $coalescedSeekCount 次请求" else "",
+                if (merged > 1) "  合并 $merged 次请求" else "",
         )
-        coalescedSeekCount = 0
         lastSeekAtMs = SystemClock.elapsedRealtime()
-        lastSeekIssuedAtMs = lastSeekAtMs
+        seekCoalescer.markIssued(lastSeekAtMs)
         lastHeartbeatPos = -1L
         stallTicks = 0
         runCatching { mediaPlayer.time = target }
+    }
+
+    /** 诊断包用：手动触发一次旁路探测（用户点「记录状态」时调用）。 */
+    fun probeCurrentSource(note: String) {
+        if (released) return
+        val src = currentSource ?: return
+        SmbProbe.probe(src, note)
     }
 
     fun savePosition() {

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 诊断日志分享用：只暴露 cache 目录下的 diag-share.txt -->
+    <cache-path name="diag" path="." />
+</paths>

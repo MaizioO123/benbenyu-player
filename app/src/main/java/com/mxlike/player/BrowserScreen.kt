@@ -1158,28 +1158,12 @@ private fun subtitleCandidates(entry: Entry, all: List<Entry>): List<Entry> {
     if (base.isEmpty()) return emptyList()
     val matched = all.filter { candidate ->
         if (candidate.isDir || candidate.path == entry.path || candidate.kind != entry.kind) return@filter false
-        if (candidate.name.substringAfterLast('.', "").lowercase() !in SUBTITLE_EXTS) return@filter false
-        val sub = candidate.name.substringBeforeLast('.', candidate.name).lowercase()
-        sub == base || (sub.startsWith(base) && sub.getOrNull(base.length) in SUBTITLE_SUFFIX_SEPARATORS)
+        SubtitleMatch.isMatch(entry.name, candidate.name)
     }
     if (matched.size <= 3) return matched
     return matched
-        .sortedByDescending { chineseSubtitleScore(it.name) }
+        .sortedByDescending { SubtitleMatch.chineseScore(it.name) }
         .take(3)
-}
-
-/** 字幕名后面能直接跟的语言/版本后缀分隔符。 */
-private val SUBTITLE_SUFFIX_SEPARATORS = setOf('.', '_', '-', ' ', '[', '(')
-
-/** 中文/简繁字幕优先。 */
-private fun chineseSubtitleScore(name: String): Int {
-    val n = name.lowercase()
-    return when {
-        n.contains("简体") || n.contains("简中") || n.contains("chs") || n.contains("sc") -> 3
-        n.contains("中文") || n.contains("中字") || n.contains("chinese") -> 2
-        n.contains("繁体") || n.contains("cht") || n.contains("tc") -> 1
-        else -> 0
-    }
 }
 
 private fun entryMeta(entry: Entry): String {
