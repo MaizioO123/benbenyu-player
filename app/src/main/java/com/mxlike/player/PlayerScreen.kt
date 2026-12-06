@@ -84,6 +84,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -151,6 +154,9 @@ private fun Context.findActivity(): Activity? {
  * 在 float 型 dimen 上拿到的是无效值（实测 raw=-2.0），所以直接放开到 0 更可靠。
  */
 private const val MIN_BRIGHTNESS = 0f
+
+/** 屏幕顶部这一条不响应亮度/音量手势，留给系统下拉通知栏（≈状态栏 + 余量）。 */
+private val TOP_GESTURE_EXCLUSION = 84.dp
 
 private fun formatTime(ms: Long): String {
     if (ms <= 0L) return "00:00"
@@ -255,6 +261,8 @@ fun PlayerScreen(
     }
 
     var dragMode by remember { mutableIntStateOf(0) }
+    /** 这次拖动从顶部条起手：整段让给系统通知栏 */
+    var dragAtTopEdge by remember { mutableStateOf(false) }
     var dragSideLeft by remember { mutableStateOf(true) }
     var brightnessSide by remember { mutableStateOf(true) }
     var totalDx by remember { mutableFloatStateOf(0f) }
@@ -435,10 +443,14 @@ fun PlayerScreen(
                     }
                     .pointerInput(Unit) {
                         detectDragGestures(
-                            onDragStart = { offset ->
-                                totalDx = 0f
-                                totalDy = 0f
-                                dragMode = 0
+                              onDragStart = { offset ->
+                                  totalDx = 0f
+                                  totalDy = 0f
+                                  dragMode = 0
+                                  // 从顶部条起手：整段手势让给系统通知栏，不调亮度/音量、也不跳转
+                                  val topLimitPx = with(density) { TOP_GESTURE_EXCLUSION.toPx() }
+                                                                    dragAtTopEdge = offset.y < topLimitPx
+                                  if (dragAtTopEdge) return@detectDragGestures
                                 dragSideLeft = offset.x < size.width / 2f
                                 brightnessSide = if (settings.swapGestureSides.value) {
                                     !dragSideLeft
@@ -467,8 +479,9 @@ fun PlayerScreen(
                                     startVolume * 100f / maxV
                                 }
                             },
-                            onDrag = { change, delta ->
-                                change.consume()
+ onDrag = { change, delta ->
+ if (dragAtTopEdge) return@detectDragGestures
+ change.consume()
                                 totalDx += delta.x
                                 totalDy += delta.y
                                 if (dragMode == 0 && (abs(totalDx) > 20f || abs(totalDy) > 20f)) {
@@ -530,7 +543,8 @@ fun PlayerScreen(
                                     }
                                 }
                             },
-                            onDragEnd = {
+                              onDragEnd = {
+                                  dragAtTopEdge = false
                                 if (dragMode == 1) engine.seekTo(seekTarget)
                                 if (dragMode == 2) {
                                     val final = activity?.window?.attributes?.screenBrightness ?: -1f
@@ -549,7 +563,7 @@ fun PlayerScreen(
                                 }
                                 dragMode = 0
                             },
-                            onDragCancel = { dragMode = 0 },
+                            onDragCancel = { dragMode = 0; dragAtTopEdge = false },
                         )
                     }
             )
