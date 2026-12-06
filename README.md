@@ -1,5 +1,7 @@
 # 笨笨鱼player
 
+**简体中文** ｜ [English](README.en.md)
+
 自托管的 Android 视频播放器：模仿 MX Player 的手势与界面手感，主打本地 / NAS(SMB) 大文件播放，也支持按地址直接播网络流。播放内核 **libVLC 3.6.2**，界面 Jetpack Compose。
 
 在线页面（截图 + 简介）：<https://maizioo123.github.io/benbenyu-player/>　·　下载：[Releases](https://github.com/MaizioO123/benbenyu-player/releases/latest)
