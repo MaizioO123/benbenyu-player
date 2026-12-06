@@ -6,8 +6,11 @@
 
 ## 0. 先记住三件事
 
+> 约定：`%WS%` = 本机工作区（放构建产物、代理缓存等），`%SRC%` = 可发布的源码目录（发版源）。
+> 具体路径因人而异，本手册一律用这两个占位，不含任何本机路径。
+
 1. **这台机器上没有 git**（Windows 侧）。代码通过 **GitHub REST API** 上传，不要去找 `git.exe`。
-2. **构建环境在** `C:\Users\starc\Documents\deepseek-harness\default-workspace\build-env\`
+2. **构建环境在** `%WS%\build-env\`
    （JDK 17 / Android SDK 35 / Gradle 缓存 / 模拟器），不要再往 `%TEMP%` 里放。
 3. **签名密钥不进仓库**：本地 `mxlike/keystore/benbenyu.jks` + `mxlike/keystore.properties`，
    两者都在 `.gitignore` 里。别人 clone 下来没有它们时，Gradle 自动退回默认 debug 签名。
@@ -46,10 +49,10 @@ versionName = "0.9.23"    // 次版本号代表功能批次
 
 ```powershell
 # 1) 同步源码到工作区构建副本（沙箱只允许写工作区），并编译 arm64 包
-pwsh -File C:\Users\starc\Documents\deepseek-harness\default-workspace\build-ws.ps1
+pwsh -File %WS%\build-ws.ps1
 
 # 2) lint（abortOnError=true，必须过）
-$ws = 'C:\Users\starc\Documents\deepseek-harness\default-workspace'
+$ws = '%WS%'
 $env:JAVA_HOME = "$ws\build-env\jdk"
 $env:ANDROID_HOME = "$ws\build-env\sdk"; $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
 $env:GRADLE_USER_HOME = "$ws\build-env\gradle-home"
@@ -84,9 +87,9 @@ $env:TEMP = "$ws\build-temp"; $env:TMP = "$ws\build-temp"
 不要直接推整个工作目录——里面可能有构建产物、key、临时文件。
 
 ```powershell
-$ws = 'C:\Users\starc\Documents\deepseek-harness\default-workspace'
+$ws = '%WS%'
 $stage = "$ws\github-publish\benbenyu-player"
-robocopy 'C:\Users\starc\Documents\mxlike-handoff\mxlike' $stage /E `
+robocopy '%SRC%' $stage /E `
     /XD build .gradle .git .kotlin keystore /XF *.apk *.log local.properties keystore.properties `
     /NFL /NDL /NJH /NJS /NP
 ```
@@ -103,7 +106,7 @@ Python（用 DSH 自带的解释器）+ `gh auth token`：
 import base64, json, os, subprocess, urllib.request, urllib.parse
 
 OWNER, REPO, BRANCH = "MaizioO123", "benbenyu-player", "main"
-STAGE = r"C:\Users\starc\Documents\deepseek-harness\default-workspace\github-publish\benbenyu-player"
+STAGE = r"%WS%\github-publish\benbenyu-player"
 token = subprocess.check_output(["gh", "auth", "token"], text=True).strip()
 
 def api(method, path, payload=None):
@@ -148,7 +151,7 @@ for rel in ["app/build.gradle.kts", "CHANGELOG.md"]:      # 改成这次要更�
 ## 5. 发布 Release
 
 ```powershell
-$ws  = 'C:\Users\starc\Documents\deepseek-harness\default-workspace'
+$ws  = '%WS%'
 $apk = "$ws\deliverables\benbenyu-v0.9.24-arm64.apk"
 
 gh release create v0.9.24 "$apk#笨笨鱼player v0.9.24（arm64）" `
