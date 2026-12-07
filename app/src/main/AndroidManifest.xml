@@ -27,7 +27,7 @@
         android:resizeableActivity="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.MxLike"
-        android:usesCleartextTraffic="true">
+        >
 
         <activity
             android:name=".MainActivity"
