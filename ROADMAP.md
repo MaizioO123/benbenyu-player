@@ -14,11 +14,14 @@
 
 ## 1.0 之后（按优先级）
 
-### 1. 抽 `PlaybackRecovery`（纯状态机 + 单测）
+### 1. 抽 `PlaybackRecovery`（纯状态机 + 单测）—— beta2 进行中
 
 把 `forceSoftDecode` / `softRetryAttempted` / `retryResumeMs` / `lastSoftToggleAtMs`
 这套软解重试逻辑从 `PlayerEngine`（约 2000 行）里提出来。这块最容易出玄学 bug，
-独立后可以像 `SeekCoalescer` / `DurationKeeper` 一样写测试。**1.0 前不动，避免引入回归。**
+独立后可以像 `SeekCoalescer` / `DurationKeeper` 一样写测试。
+
+状态：`PlaybackRecovery.kt` + `PlaybackRecoveryTest.kt`（10 个用例）已落地，**尚未接入引擎**；
+beta2 的工作是把 `PlayerEngine` 里的软解/卡死/假 EOF 状态改由它接管，并做回归。
 
 ### 2. 抽 `SmbSession`，并尝试把凭据移出 MRL
 
