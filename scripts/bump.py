@@ -22,6 +22,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GP = os.path.join(ROOT, "gradle.properties")
 CHANGELOG = os.path.join(ROOT, "CHANGELOG.md")
+RELEASES = os.path.join(ROOT, "releases.txt")
 TARGETS = ["README.md", "README.en.md", "docs/index.html"]
 
 
@@ -90,6 +91,14 @@ def main():
             hits = [i + 1 for i, line in enumerate(text.split("\n"))
                     if new in line and old not in line.replace(new, "")]
             changed.append("%s: %d 处（行 %s）" % (rel, len(hits), ", ".join(map(str, hits[:12]))))
+
+    # 记进 releases.txt：check_version.py 用它校验 versionCode 单调递增
+    rel_path = RELEASES
+    if os.path.exists(rel_path):
+        rel_text = read(rel_path).rstrip("\n")
+        rel_text += "\n%s %d\n" % (new, code)
+        write(rel_path, rel_text)
+        changed.append("releases.txt: 追加 %s %d" % (new, code))
 
     print("版本号 %s → %s（versionCode %d）" % (old, new, code))
     for c in changed:

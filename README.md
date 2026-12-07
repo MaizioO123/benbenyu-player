@@ -112,7 +112,7 @@ JDK 17 + Android SDK Platform 35 + build-tools 35.0.0。Gradle 由 wrapper 提�
 
 ## 状态
 
-当前 **v0.9.49**，逐版改动见 [CHANGELOG.md](CHANGELOG.md)。已完成的功能见上面「功能」一节，这里只列**还没做的**：
+当前 **v0.9.49**，逐版改动见 [CHANGELOG.md](CHANGELOG.md)；1.0 之后的计划见 [ROADMAP.md](ROADMAP.md)。已完成的功能见上面「功能」一节，这里只列**还没做的**：
 
 - 锁屏儿童锁
 - WebDAV / 目录浏览式 FTP 源（现在只能按地址播单个文件）

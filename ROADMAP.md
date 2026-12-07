@@ -1,0 +1,74 @@
+# 路线图
+
+记录「现在不做什么、以后可能做什么、以及为什么」——这些决定不能只留在对话里。
+
+当前版本见 `gradle.properties` 的 `APP_VERSION`；逐版改动见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 1.0 门槛（进行中）
+
+- 连续 2 周日常使用无 P0/P1：崩溃、无法返回、设置丢失、播放卡死、字幕/音轨错乱
+- 关键路径在真机上回归一遍：NAS 大文件（>10 GB）播放与拖动、断网重连、前后台切换、
+  PiP、通知栏、外挂字幕（GBK/ASS）、多音轨切换、列表位置记忆、短视频进度记忆
+- 至少一台 Android 8–10 老系统冒烟（minSdk 26 的承诺）
+- 从 0.9.x 覆盖升级不丢设置/进度（schema 未变，成立）
+
+## 1.0 之后（按优先级）
+
+### 1. 抽 `PlaybackRecovery`（纯状态机 + 单测）
+
+把 `forceSoftDecode` / `softRetryAttempted` / `retryResumeMs` / `lastSoftToggleAtMs`
+这套软解重试逻辑从 `PlayerEngine`（约 2000 行）里提出来。这块最容易出玄学 bug，
+独立后可以像 `SeekCoalescer` / `DurationKeeper` 一样写测试。**1.0 前不动，避免引入回归。**
+
+### 2. 抽 `SmbSession`，并尝试把凭据移出 MRL
+
+`smbUser` / `smbPassword` / `currentSmbPath` 与 `SmbUrl` 调用集中管理。
+
+顺带做一个实验：用 libVLC 的 `:smb-user=` / `:smb-pwd=` 媒体选项代替
+`smb://user:pass@host/path`。**预期偏低**——`:http-user` / `:http-pwd` 已实测无效
+（见 `PlayerEngine` 里那条注释），smb 变体多半也一样。失败就维持现状。
+
+### 3. R8 + `shrinkResources`
+
+能显著减包，但要为 libVLC（JNI）、jcifs-ng（反射 + SLF4J）写 keep 规则，
+且必须真机跑一遍播放/字幕/SMB 再合。不进 1.0 门槛。
+
+### 4. 工具链升级（一起升，不单独试）
+
+AGP 9 / Kotlin 2.2 / Gradle 9 / targetSdk 36 放在一次升级里做。
+**`compileSdk 36` 不能单独试**：AGP 8.7.3 官方只支持到 35，单独设 36 会被 lint 拦（`abortOnError=true`）。
+
+### 5. i18n
+
+代码里约 550 处中文字面量，`strings.xml` 只有 `app_name`。真要做的顺序：
+先迁三个 Screen 的按钮/菜单/提示，逻辑层的错误消息改成资源 id 或错误码，再由 UI 翻译。
+纯机械工作，只有在有英文用户需求时才做。
+
+### 6. Media3 `MediaSessionService`
+
+替代现在的 `MediaSessionCompat` + 前台服务。为一个通知栏换整套媒体会话，收益与风险都要算。
+
+### 7. 其它工程化
+
+协程化（`Dispatchers.IO.limitedParallelism`）、DI（Hilt/Koin）、关键 UI 状态 `rememberSaveable`。
+
+### 8. 官网 changelog 自动生成
+
+现在 `docs/index.html` 的 6 行更新表是人写的「卖点」，不是 CHANGELOG 原文，自动生成会掉质量。
+要做也得先定义"从 changelog 里挑哪句当卖点"。
+
+## 还没做的功能
+
+- 锁屏儿童锁
+- WebDAV / 目录浏览式 FTP 源（现在只能按地址播单个文件）
+- 投屏（DLNA / Chromecast）
+- 列表多选批量操作
+
+## 明确不做（含原因）
+
+- **双指缩放 / 平移**：与现有手势（竖滑亮度/音量）冲突，MX 的手势才是基准
+- **章节导航**：片源多为压制组的单文件，几乎不带章节
+- **播放统计面板**：一个人用，不需要数据看板
+- **浅色主题**：播放器的取向就是黑底
+- **Dolby Vision（尤其 profile 5）**：没有 HDR10 兼容层，需要 DV 专用硬解；
+  libVLC 3.x 和 MX 都不请求 `video/dolby-vision`，只能按普通 HEVC 解、画面偏色

@@ -70,6 +70,35 @@ def main():
         if stale:
             problems.append("%s 里有别的 ?v=：%s" % (rel, ", ".join(stale)))
 
+    # versionCode 必须单调递增，且 gradle.properties 与 releases.txt 的最后一行一致
+    rel_path = os.path.join(ROOT, "releases.txt")
+    if os.path.exists(rel_path):
+        entries = []
+        for line in read("releases.txt").split("\n"):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split()
+            if len(parts) != 2 or not parts[1].isdigit():
+                problems.append("releases.txt 行格式不对：%r" % line)
+                continue
+            entries.append((parts[0], int(parts[1])))
+        if not entries:
+            problems.append("releases.txt 里没有任何版本记录")
+        else:
+            codes = [c for _, c in entries]
+            if any(b <= a for a, b in zip(codes, codes[1:])):
+                problems.append("releases.txt 的 versionCode 不是严格递增：%s" % codes)
+            last_ver, last_code = entries[-1]
+            m = re.search(r"^APP_VERSION_CODE=(\d+)$", gp, re.M)
+            gradle_code = int(m.group(1)) if m else -1
+            if last_ver != version:
+                problems.append("releases.txt 最后一行是 %s，应为 %s" % (last_ver, version))
+            if last_code != gradle_code:
+                problems.append("releases.txt 最后 code=%d，gradle.properties 是 %d" % (last_code, gradle_code))
+    else:
+        problems.append("缺少 releases.txt（记录 versionCode 递增用）")
+
     if problems:
         print("\n不一致：")
         for p in problems:

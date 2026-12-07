@@ -23,6 +23,14 @@ object Playback {
 
     /** 用户在后台（通知栏/锁屏）主动暂停过：回到前台时不要自动续播。 */
     var pausedByUserInBackground = false
+
+    /**
+     * 播放状态变化（开始/暂停/停止）时通知前台服务。
+     * 服务用它来开关"每秒刷新通知进度"的 ticker——暂停时不空跑，恢复时立刻续上。
+     * 由 [PlaybackService] 在 onCreate 注册、onDestroy 置空；不注册时是空操作。
+     */
+    @Volatile
+    var onPlayStateChanged: ((Boolean) -> Unit)? = null
 }
 
 /**
@@ -37,21 +45,38 @@ class PlaybackService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var session: MediaSessionCompat? = null
     private var lastSignature: String = ""
+    private var tickerRunning = false
 
+    /**
+     * 刷新通知栏进度：播放中每秒一次，暂停时放慢到每 5 秒一次。
+     *
+     * 不再「暂停就完全停掉」——试过那种写法，但从暂停恢复的瞬间 `isPlaying()`
+     * 还没变 true，ticker 会立刻自己停掉、再也不醒，通知进度就卡住了。
+     * 现在保持常驻、只降频：暂停时唤醒次数降到 1/5，通知也永远是对的。
+     */
     private val ticker = object : Runnable {
         override fun run() {
+                val engine = currentEngine()
+            if (engine == null) {
+                tickerRunning = false
+                return
+            }
             updateSessionState()
-            handler.postDelayed(this, 1000)
+            tickerRunning = true
+            handler.postDelayed(this, if (engine.isPlaying()) 1000L else 5000L)
         }
     }
 
     override fun onCreate() {
         super.onCreate()
         createChannel()
+        // 引擎一开始播放 / 暂停就立刻刷一次通知；ticker 本体常驻、只降频
+        Playback.onPlayStateChanged = { ensureTicker() }
         session = MediaSessionCompat(this, "MxLikePlayback").apply {
             setCallback(object : MediaSessionCompat.Callback() {
                 override fun onPlay() {
                     Playback.engine?.play()
+                    ensureTicker()
                     updateSessionState()
                 }
 
@@ -59,6 +84,7 @@ class PlaybackService : Service() {
                     Playback.pausedByUserInBackground = true
                     Playback.engine?.pause()
                     updateSessionState()
+                    stopTicker()
                 }
 
                 override fun onSeekTo(pos: Long) {
@@ -83,13 +109,14 @@ class PlaybackService : Service() {
             })
             isActive = true
         }
-        handler.post(ticker)
+        ensureTicker()
     }
 
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        Playback.onPlayStateChanged = null
         handler.removeCallbacks(ticker)
         session?.isActive = false
         session?.release()
@@ -98,6 +125,21 @@ class PlaybackService : Service() {
     }
 
     private fun currentEngine(): PlayerEngine? = Playback.engine?.takeIf { !it.isReleased() }
+
+    /** 暂停/停止时停掉 ticker，避免每秒空跑。 */
+    private fun stopTicker() {
+        tickerRunning = false
+        handler.removeCallbacks(ticker)
+    }
+
+    /** 需要刷新进度时把 ticker 挂起来；重复调用无副作用。 */
+    private fun ensureTicker() {
+        if (tickerRunning) return
+        tickerRunning = true
+        handler.removeCallbacks(ticker)
+        handler.post(ticker)
+    }
+
 
     private fun updateSessionState() {
         val engine = currentEngine() ?: return
@@ -208,6 +250,7 @@ class PlaybackService : Service() {
                     } else {
                         Playback.pausedByUserInBackground = false
                         it.play()
+                        ensureTicker()
                     }
                 }
             }
@@ -215,6 +258,9 @@ class PlaybackService : Service() {
             ACTION_FORWARD -> currentEngine()?.let { it.seekTo(it.currentPosition() + 10_000L) }
             else -> Unit
         }
+        // 只要引擎还在就先把 ticker 踢一下：ticker 自己会在非播放状态停止，
+        // 这样「UI 里点暂停→再点播放」也能把进度刷新重新挂起来。
+        if (currentEngine() != null) ensureTicker()
         updateSessionState()
         return START_STICKY
     }

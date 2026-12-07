@@ -432,6 +432,8 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
                 applyResumeIfNeeded()
                 mainHandler.postDelayed({ applyTrackPreferences() }, 600)
                 armHeartbeat()
+                // 告诉前台服务：开始刷新通知进度
+                runCatching { Playback.onPlayStateChanged?.invoke(true) }
             }
             MediaPlayer.Event.Vout -> {
                 if (!voutSeen) {
@@ -2146,7 +2148,14 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         if (position <= POSITION_MIN_VALID_MS) return
         val key = key(source)
         val length = duration()
-        if (length > 0 && position > length - POSITION_NEAR_END_MS) {
+        // 「看完」的判定不能固定 30 秒：40 秒的短片看到 10 秒就会被当成看完、进度被清掉
+        // （短本地片每次从头开始就是这个原因）。改成 3%，夹在 5 秒 ~ 30 秒之间。
+        val nearEnd = if (length > 0) {
+            (length / 100 * 3).coerceIn(POSITION_NEAR_END_MIN_MS, POSITION_NEAR_END_MS)
+        } else {
+            POSITION_NEAR_END_MS
+        }
+        if (length > 0 && position > length - nearEnd) {
             prefs.edit().remove(key).apply()
         } else {
             prefs.edit().putLong(key, position).apply()
@@ -2188,6 +2197,8 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
     fun pause() {
         if (released) return
         mediaPlayer.pause()
+        // 暂停时让前台服务停掉每秒的进度刷新（省电）
+        runCatching { Playback.onPlayStateChanged?.invoke(false) }
         savePosition()
         persistVideoState()
         abandonFocus()
@@ -2227,6 +2238,9 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         const val RESUME_THRESHOLD_MS = 5_000L
         const val POSITION_MIN_VALID_MS = 3_000L
         const val POSITION_NEAR_END_MS = 30_000L
+
+        /** 「看完」判定的下限：短片按 3% 算，但不低于这个值。 */
+        const val POSITION_NEAR_END_MIN_MS = 5_000L
         const val HEARTBEAT_INTERVAL_MS = 5_000L
     }
 }
