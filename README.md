@@ -10,7 +10,7 @@
 
 支持 **arm64-v8a**（手机/平板）与 **x86_64**（模拟器、WSA 等）两种 ABI，Release 里提供两个独立安装包。
 
-当前版本 **v0.9.48**：已能编译出可安装的 APK（`./gradlew :app:assembleDebug`）；NAS 浏览、播放、封面（含文件夹封面）均已在真机/模拟器实测通过。
+当前版本 **v0.9.48**：可编译出可安装的 APK（本地 `./gradlew :app:assembleArm64Release`，CI 用 debug 变体只做编译检查）；NAS 浏览、播放、封面（含文件夹封面）均已在真机/模拟器实测通过。
 
 ## 截图
 
