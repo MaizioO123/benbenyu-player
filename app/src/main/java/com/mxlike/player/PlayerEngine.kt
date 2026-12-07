@@ -1368,6 +1368,18 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             Media(libVlc, target)
         }
         media.setHWDecoderEnabled(settings.decoderMode.value == DecoderMode.AUTO, false)
+        // AVI 的针对性处理（实测症状：卡顿、拖动后画面不动但声音继续）：
+        // 1) 这类片源多为 XviD/DivX（MPEG-4 Part 2），多数 Android 设备没有可用的硬件解码器，
+        //    硬解失败/花屏就表现为卡顿；MPEG-4 Part 2 软解很轻，直接走软解更稳。
+          // 2) AVI 索引缺失/损坏时，VLC 自带的 avi 模块 seek 会直接读到 EOF（画面停住、声音继续）；
+          //    改用 ffmpeg 的 avformat 解复用器（MX 用的就是它），它会重建/扫描索引，跳转正常。
+        // 按显示名判断：content:// 的 URL 里没有扩展名，直接看 source 会漏掉本地 AVI
+        val isAvi = displayNameOf(source, uri).endsWith(".avi", ignoreCase = true)
+        if (isAvi) {
+            media.setHWDecoderEnabled(false, false)
+            media.addOption(":demux=avformat")
+            Diagnostics.log("Media", "AVI 片源：强制软解 + 使用 avformat 解复用器")
+        }
         if (!source.startsWith("content://") && !source.startsWith("file://")) {
             media.addOption(":network-caching=${settings.networkCachingMs.value}")
         }

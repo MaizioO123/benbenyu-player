@@ -41,7 +41,7 @@ object NasThumbnails {
     private const val DIR_NAME = "thumbs"
     private const val MAX_DISK_BYTES = 100L * 1024 * 1024
     private const val TTL_MS = 90L * 24 * 3600 * 1000
-    private const val NEGATIVE_TTL_MS = 7L * 24 * 3600 * 1000
+    private const val NEGATIVE_TTL_MS = 24L * 3600 * 1000
     private const val THUMB_W = 480
     private const val THUMB_H = 270
     private const val READ_AHEAD = 1024 * 1024
@@ -368,7 +368,8 @@ object NasThumbnails {
                 .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull() ?: 0L
             if (durationMs <= 0) {
-                markNegative(context, cacheEntry, persist = !cacheEntry.isDir)
+                // 读不到时长多半是临时失败（NAS 忙/唤醒中），不写负缓存
+                markNegative(context, cacheEntry, persist = false)
                 null
             } else {
                 val bitmap = grabFrame(retriever, media, durationMs)
@@ -382,7 +383,8 @@ object NasThumbnails {
                     )
                 } else {
                     Diagnostics.log("Thumb", "解不出可用的帧，先用图标：" + media.name)
-                    markNegative(context, cacheEntry, persist = !cacheEntry.isDir)
+                    // 同上：只有"这次真的解不出来"，不代表以后也不行（换解码器/重试可能成功）
+                    markNegative(context, cacheEntry, persist = false)
                 }
                 bitmap
             }
@@ -391,7 +393,7 @@ object NasThumbnails {
                 "Thumb",
                 "取封面失败 " + media.name + "：" + (t.message ?: t.javaClass.simpleName),
             )
-            markNegative(context, cacheEntry, persist = !cacheEntry.isDir)
+            markNegative(context, cacheEntry, persist = false)
             null
         } finally {
             runCatching { retriever?.release() }
@@ -429,6 +431,17 @@ object NasThumbnails {
             if (score > bestScore) {
                 bestScore = score
                 best = scaled
+            }
+        }
+        if (best == null) {
+            // 关键帧都取不到时再试「就近帧」：某些编码/容器只有非关键帧能解
+            for (base in SAMPLE_PCTS) {
+                val pct = (base + jitter).coerceAtMost(0.9f)
+                val t = (durationMs * pct).toLong().coerceAtLeast(1_000L)
+                val frame = runCatching {
+                    retriever.getFrameAtTime(t * 1000, MediaMetadataRetriever.OPTION_CLOSEST)
+                }.getOrNull() ?: continue
+                return scale(frame)
             }
         }
         Diagnostics.log("Thumb", "取样都不理想（" + bestScore + "）：" + media.name + " → " + trace)
