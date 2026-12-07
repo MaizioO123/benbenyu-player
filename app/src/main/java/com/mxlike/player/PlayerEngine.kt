@@ -216,14 +216,8 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             forceSoftDecodeValue = value
         }
 
-    /** 每个媒体只自动重试一次软件解码。 */
-    private var softRetryAttempted = false
-
-    /** 重试时要恢复的播放位置（毫秒，-1 表示不覆盖）。 */
-    private var retryResumeMs = -1L
-
-    /** 上一次切换软解的时间：重建解码器期间主线程会卡住，排队进来的重复点击要丢掉。 */
-    private var lastSoftToggleAtMs = 0L
+    /** 软解重试的策略状态机（阈值与规则见 PlaybackRecovery，带单测）。 */
+    private val recovery = PlaybackRecovery()
 
     /** 软解状态变更计数，Compose 读它来刷新按钮文字。 */
 
@@ -457,11 +451,10 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
                         " tracks=" + (runCatching { mediaPlayer.videoTracks?.size ?: 0 }.getOrDefault(0)),
                 )
                 Diagnostics.captureLogcat("解码错误")
-                val canRetry = !softRetryAttempted && !settings.hdrCompat.value && !forceSoftDecode
+                val canRetry = recovery.canAutoSoftRetry(settings.hdrCompat.value, forceSoftDecode)
                 if (canRetry) {
-                    softRetryAttempted = true
+                    recovery.onAutoSoftRetry(currentPosition())
                     forceSoftDecode = true
-                    retryResumeMs = currentPosition()
                     val uri = lastOpenUri
                     val source = currentSource
                     notice = "画面解码失败，已改用软件解码重试"
@@ -777,7 +770,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             val p = currentPosition()
             if (p < 2_000L) return@postDelayed
             Diagnostics.log("Recover", "回前台主动重建 SMB 播放：pos=" + formatDurationMs(p))
-            retryResumeMs = p
+            recovery.requestResumeAt(p)
             start(s, null)
         }, 1_500)
     }
@@ -837,15 +830,14 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         // 重开媒体仍要 stop() 旧流，主线程偶尔会顿一下；这期间的重复点击会被排队，
         // 顿完一起涌进来就会连开好几次媒体。短时间内的重复请求直接丢掉。
         val now = SystemClock.elapsedRealtime()
-        if (now - lastSoftToggleAtMs < 1000L) {
-            Diagnostics.log("Decode", "忽略重复软解切换：距上次 " + (now - lastSoftToggleAtMs) + "ms")
+        val target = recovery.toggleManualSoft(now, forceSoftDecode, currentPosition())
+        if (target == null) {
+            Diagnostics.log("Decode", "忽略重复软解切换（1 秒内）")
             return
         }
-        lastSoftToggleAtMs = now
-        forceSoftDecode = !forceSoftDecode
+        forceSoftDecode = target
         Diagnostics.log("Decode", "用户切换软解 -> forceSoft=" + forceSoftDecode)
         notice = if (forceSoftDecode) "正在改用软件解码…" else "正在恢复自动解码…"
-        retryResumeMs = currentPosition()
         val uri = lastOpenUri
         val source = currentSource
         mainHandler.postDelayed({
@@ -1102,12 +1094,10 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
                 .distinctBy { decodedFileNameOf(it) }
         }
         pendingResume = prefs.getLong(key(source), 0L)
-        if (retryResumeMs >= 0) {
-            pendingResume = retryResumeMs
-            retryResumeMs = -1
-        }
+        val retryAt = recovery.takeResumeMs()
+        if (retryAt >= 0) pendingResume = retryAt
         trackPreferenceApplied = false
-        softRetryAttempted = false
+        recovery.resetForNewMedia()
         voutSeen = false
         stallTicks = 0
         stallRecoveryCount = 0
@@ -1194,13 +1184,12 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
     private fun armVoutWatchdog() {
         mainHandler.postDelayed({
             if (released) return@postDelayed
-            if (voutSeen || forceSoftDecode || settings.hdrCompat.value || softRetryAttempted) return@postDelayed
+            if (voutSeen || !recovery.canAutoSoftRetry(settings.hdrCompat.value, forceSoftDecode)) return@postDelayed
             val hasVideo = runCatching { mediaPlayer.videoTracks?.isNotEmpty() == true }.getOrDefault(false)
             if (!hasVideo || !mediaPlayer.isPlaying) return@postDelayed
             Diagnostics.log("Watchdog", "5 秒内没有 Vout，切软解重试")
-            softRetryAttempted = true
+            recovery.onAutoSoftRetry(currentPosition())
             forceSoftDecode = true
-            retryResumeMs = currentPosition()
             notice = "画面没有输出，已改用软件解码重试"
             val uri = lastOpenUri
             val source = currentSource
@@ -1479,7 +1468,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             val source = currentSource
             if (source != null && bogusEndCount < 1) {
                 bogusEndCount++
-                retryResumeMs = pos
+                recovery.requestResumeAt(pos)
                 notice = "播放中断，正在回到原位置"
                 start(source, null)
             } else if (errorMessage == null) {
@@ -2077,7 +2066,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
                     "（最后位置 " + formatDurationMs(lastKnownPosMs) + " / 总长 " + formatDurationMs(total) + "）",
             )
             if (source != null) {
-                retryResumeMs = resumeAt
+                recovery.requestResumeAt(resumeAt)
                 start(source, null)
                 return
             }
