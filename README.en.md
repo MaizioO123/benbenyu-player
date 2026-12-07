@@ -6,7 +6,7 @@ A self-hosted video player for Android, built in the spirit of MX Player: gestur
 
 Project page (screenshots, intro): <https://maizioo123.github.io/benbenyu-player/>
 
-Current version: **v0.9.48** — changes are listed in [CHANGELOG.md](CHANGELOG.md).
+Current version: **v0.9.49** — changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 Downloads: [Releases](https://github.com/MaizioO123/benbenyu-player/releases/latest) — two ABIs, `arm64-v8a` (phones/tablets) and `x86_64` (emulators, WSA).
 
