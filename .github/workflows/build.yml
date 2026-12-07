@@ -6,6 +6,15 @@ on:
   workflow_dispatch:
 
 jobs:
+  # 版本号一致性：单一来源是 gradle.properties 的 APP_VERSION。
+  # 这条不通过说明「APK 是一个版本、网页是另一个版本」，比编译失败更该拦。
+  version-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check version consistency
+        run: python3 scripts/check_version.py
+
   build:
     runs-on: ubuntu-latest
     steps:
@@ -46,3 +55,33 @@ jobs:
           name: app-debug
           path: app/build/outputs/apk/**/*.apk
           if-no-files-found: error
+
+  # lint 单独一个 job：lint.abortOnError 已经在 build.gradle.kts 里开着，
+  # 接进 CI 就等于每次 push 都过一遍静态检查。
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
+
+      - name: Lint (arm64Debug)
+        run: ./gradlew :app:lintArm64Debug --stacktrace --no-daemon
+
+      - name: Upload lint report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-report
+          path: app/build/reports/lint-results-arm64Debug.html
+          if-no-files-found: ignore

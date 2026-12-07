@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  云备份/设备迁移时排除的东西。加密后的 NAS 口令单独留在 mxlike_secure 里，
+  Keystore 里的密钥本来就不会跟着备份走，恢复后也解不开——备份它没有意义，
+  反而会把密文上传出去；诊断日志可能含路径与设备信息，同样不备份。
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="mxlike_secure.xml" />
+        <exclude domain="file" path="benbenyu-diag.log" />
+        <exclude domain="file" path="benbenyu-diag.log.1" />
+        <exclude domain="file" path="vlc.log" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="mxlike_secure.xml" />
+        <exclude domain="file" path="benbenyu-diag.log" />
+        <exclude domain="file" path="benbenyu-diag.log.1" />
+        <exclude domain="file" path="vlc.log" />
+    </device-transfer>
+</data-extraction-rules>
