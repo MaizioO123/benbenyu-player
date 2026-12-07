@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -500,7 +501,8 @@ fun BrowserScreen(
         return
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    // targetSdk 36 起强制 edge-to-edge：根容器要自己避开状态栏/导航栏（播放页是沉浸式，inset 为 0 不受影响）
+    Column(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()

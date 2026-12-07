@@ -31,6 +31,8 @@ object Screenshots {
 
     private const val ALBUM = "笨笨鱼"
 
+    // 读 SurfaceView 的宽高、以及 PixelCopy 本身都要求在主线程；显式标注后 lint 的 ThreadConstraint 才放行
+    @androidx.annotation.MainThread
     fun capture(
         context: Context,
         layout: ViewGroup?,
@@ -39,19 +41,22 @@ object Screenshots {
         title: String,
         onDone: (String) -> Unit,
     ) {
+        // 后台取帧/写文件，完成后把结果切回主线程（调用方多半是 UI 按钮的回调）
+        val done: (String) -> Unit = { msg -> Handler(Looper.getMainLooper()).post { onDone(msg) } }
+        val bg = { block: () -> Unit -> Thread(block, "screenshot-io").start() }
         val surfaceView = layout?.let {
             val id = context.resources.getIdentifier("surface_video", "id", context.packageName)
             if (id == 0) null else it.findViewById<SurfaceView>(id)
         }
         if (surfaceView == null || surfaceView.width <= 0 || surfaceView.height <= 0) {
-            captureFromRetriever(context, fallbackUri, positionMs, title, onDone)
+            bg { captureFromRetriever(context, fallbackUri, positionMs, title, done) }
             return
         }
         val bitmap = runCatching {
             Bitmap.createBitmap(surfaceView.width, surfaceView.height, Bitmap.Config.ARGB_8888)
         }.getOrNull()
         if (bitmap == null) {
-            captureFromRetriever(context, fallbackUri, positionMs, title, onDone)
+            bg { captureFromRetriever(context, fallbackUri, positionMs, title, done) }
             return
         }
         runCatching {
@@ -60,20 +65,21 @@ object Screenshots {
                 bitmap,
                 { result ->
                     if (result == PixelCopy.SUCCESS && !isMostlyBlack(bitmap)) {
-                        saveBitmap(context, bitmap, title, positionMs, onDone)
+                        bg { saveBitmap(context, bitmap, title, positionMs, done) }
                     } else {
                         Diagnostics.log("Shot", "PixelCopy 失败或黑图 result=$result，改走解码取帧")
-                        captureFromRetriever(context, fallbackUri, positionMs, title, onDone)
+                        bg { captureFromRetriever(context, fallbackUri, positionMs, title, done) }
                     }
                 },
                 Handler(Looper.getMainLooper()),
             )
         }.onFailure {
             Diagnostics.log("Shot", "PixelCopy 抛异常：" + it.message)
-            captureFromRetriever(context, fallbackUri, positionMs, title, onDone)
+            bg { captureFromRetriever(context, fallbackUri, positionMs, title, done) }
         }
     }
 
+    @androidx.annotation.WorkerThread
     private fun captureFromRetriever(
         context: Context,
         uri: Uri?,
@@ -124,6 +130,7 @@ object Screenshots {
         return total > 0 && dark == total
     }
 
+    @androidx.annotation.WorkerThread
     private fun saveBitmap(
         context: Context,
         bitmap: Bitmap,

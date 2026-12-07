@@ -33,6 +33,28 @@
 
 ## [Unreleased]
 
+## [0.9.52-beta1] - 2026-12-08
+
+> 测试版（prerelease）。这一版只动**工具链**，不含功能改动，用来验证新构建链。
+
+### 变更
+- **Gradle 8.9 → 9.9.3**
+- **AGP 8.7.3 → 9.5.3**（AGP 9 内置 Kotlin 支持，`org.jetbrains.kotlin.android` 插件已移除；`kotlinOptions` 改为 `kotlin.compilerOptions`）
+- **Kotlin 2.0.21 → 2.5.0**（Compose 编译器插件同步到 2.5.0）
+- **Compose BOM 2024.10.01 → 2026.06.01**（再新的 BOM 要求 compileSdk 37，本地 SDK 只有 36）
+- **compileSdk / targetSdk 35 → 36**、build-tools 36.1.0
+- 依赖小版本跟进：activity-compose 1.11.0、core-ktx 1.16.0、lifecycle 2.9.2
+
+### 修复（targetSdk 36 带来的行为差异）
+- targetSdk 36 强制 edge-to-edge 后，浏览页内容会顶到状态栏底下（标题与状态栏图标重叠）；根容器加 `systemBarsPadding()`，播放页仍是沉浸式（inset 为 0，不受影响）
+
+### 验证
+- 单测 77 个 0 失败；`lintArm64Debug` 通过
+- 模拟器（API 35）：启动、本地视频列表与缩略图、播放、AVI 跳转、NAS 播放均正常
+- 说明：本地 SDK 仓库索引太旧，`platforms;android-36` 与 `build-tools;36.1.0` 是直接从 Google 官方仓库下载安装的
+
+---
+
 ## [0.9.51] - 2026-12-08
 
 > 正式版。修 0.9.50 反馈的两个问题，并把 0.9.50-beta1/beta2 里验证过的东西一起转正。
