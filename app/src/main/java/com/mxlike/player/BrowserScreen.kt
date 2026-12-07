@@ -81,6 +81,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -138,7 +139,8 @@ fun BrowserScreen(
     onPlaySmb: (String, String, String, List<String>) -> Unit,
 ) {
     val context = LocalContext.current
-    var tab by remember { mutableIntStateOf(0) }
+    // 进程被回收后也要记住：Tab、列表模式、排序
+    var tab by rememberSaveable { mutableIntStateOf(0) }
     var showSettings by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var showNetDialog by remember { mutableStateOf(false) }
@@ -163,9 +165,9 @@ fun BrowserScreen(
     val folderPrefs = remember { FolderPrefs(context) }
     val saf = remember { SafBrowser(context) }
 
-    var gridMode by remember { mutableStateOf(true) }
-    var sortOrder by remember { mutableStateOf(SortOrder.DATE) }
-    var ascending by remember { mutableStateOf(false) }
+    var gridMode by rememberSaveable { mutableStateOf(true) }
+    var sortOrder by rememberSaveable { mutableStateOf(SortOrder.DATE) }
+    var ascending by rememberSaveable { mutableStateOf(false) }
 
     // ---------- 本地媒体库 ----------
     var hasPermission by remember { mutableStateOf(hasMediaPermission(context)) }

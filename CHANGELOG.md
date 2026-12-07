@@ -33,6 +33,23 @@
 
 ## [Unreleased]
 
+## [0.9.50-beta1] - 2026-12-08
+
+> 测试版（GitHub 标 prerelease）。这一版只做两件事，目的是单独验证风险最高的一项。
+
+### 变更
+- **开启 R8 混淆 + 资源收缩**：arm64 release 从 33.0 MB 降到 **23.6 MB**（-28%），x86 从 35.0 降到 25.7 MB
+  - keep 规则写在 `app/proguard-rules.pro`：libVLC（JNI 反射）、jcifs-ng（反射 + 配置属性）、SLF4J、MediaSession
+  - 保留 `SourceFile,LineNumberTable` 并生成 `mapping.txt`，崩溃栈仍然可读
+  - 已验证：本地播放、NAS 目录列举（jcifs）、SMB 直取播放、ASS 字幕渲染、续播，均正常
+- **关键 UI 状态改用 `rememberSaveable`**：Tab、列表/网格模式、排序字段、升降序，进程被系统回收后不再重置
+
+### 说明
+- 原计划同版本抽 `PlaybackRecovery` / `SmbSession`，**已挪到 beta2**：抽取要改十几处调用点，和 R8 混在一起会让问题难以定位
+- 本版没有功能变化；若发现异常，回退到 0.9.50 正式版即可
+
+---
+
 ## [0.9.50] - 2026-12-08
 
 ### 变更

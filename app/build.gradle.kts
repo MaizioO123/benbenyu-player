@@ -59,7 +59,13 @@ android {
             if (hasStableKey) signingConfig = signingConfigs.getByName("stable")
         }
         release {
-            isMinifyEnabled = false
+            // beta 起开启 R8：体积明显下降；keep 规则见 app/proguard-rules.pro
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             if (hasStableKey) signingConfig = signingConfigs.getByName("stable")
         }
     }

@@ -53,8 +53,8 @@ def main():
     if not args:
         sys.exit(__doc__)
     new = args[0]
-    if not re.fullmatch(r"\d+\.\d+\.\d+", new):
-        sys.exit("版本号格式应为 x.y.z，例如 0.9.50")
+    if not re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?", new):
+        sys.exit("版本号格式应为 x.y.z 或 x.y.z-betaN，例如 0.9.50 / 0.9.50-beta1")
     code = None
     for a in sys.argv[1:]:
         if a.startswith("--code"):

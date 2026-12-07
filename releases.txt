@@ -2,3 +2,4 @@
 # 格式：<versionName> <versionCode>
 0.9.49 78
 0.9.50 79
+0.9.50-beta1 80

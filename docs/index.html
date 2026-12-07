@@ -64,7 +64,7 @@
 <body>
 <header>
   <h1>笨笨鱼player</h1>
-  <div class="ver">v0.9.50</div>
+  <div class="ver">v0.9.50-beta1</div>
   <p class="sub">自托管 Android 视频播放器 · libVLC 3.6.2 + Jetpack Compose · 平板优先</p>
   <div class="badges">
     <span class="badge">本地 / SAF / NAS(SMB)</span>
@@ -82,12 +82,12 @@
 <main>
   <h2>截图</h2>
   <div class="shots">
-    <div class="shot"><img src="images/home.jpg?v=0.9.50" alt="NAS 目录列表"><span>NAS 目录：文件夹自动取帧当封面</span></div>
-    <div class="shot"><img src="images/player.jpg?v=0.9.50" alt="播放页"><span>播放页：外挂字幕 + 手势控制条</span></div>
-    <div class="shot"><img src="images/subtitles.jpg?v=0.9.50" alt="字幕菜单"><span>字幕菜单：同目录字幕、轨道切换、时间轴微调</span></div>
-    <div class="shot"><img src="images/settings.jpg?v=0.9.50" alt="设置"><span>设置：按分类分区，不再一条长列表</span></div>
-    <div class="shot"><img src="images/settings-play.jpg?v=0.9.50" alt="播放设置"><span>播放设置：控制条、循环、后台、画中画</span></div>
-    <div class="shot"><img src="images/network.jpg?v=0.9.50" alt="网络播放"><span>网络播放：只填地址，不做目录浏览</span></div>
+    <div class="shot"><img src="images/home.jpg?v=0.9.50-beta1" alt="NAS 目录列表"><span>NAS 目录：文件夹自动取帧当封面</span></div>
+    <div class="shot"><img src="images/player.jpg?v=0.9.50-beta1" alt="播放页"><span>播放页：外挂字幕 + 手势控制条</span></div>
+    <div class="shot"><img src="images/subtitles.jpg?v=0.9.50-beta1" alt="字幕菜单"><span>字幕菜单：同目录字幕、轨道切换、时间轴微调</span></div>
+    <div class="shot"><img src="images/settings.jpg?v=0.9.50-beta1" alt="设置"><span>设置：按分类分区，不再一条长列表</span></div>
+    <div class="shot"><img src="images/settings-play.jpg?v=0.9.50-beta1" alt="播放设置"><span>播放设置：控制条、循环、后台、画中画</span></div>
+    <div class="shot"><img src="images/network.jpg?v=0.9.50-beta1" alt="网络播放"><span>网络播放：只填地址，不做目录浏览</span></div>
   </div>
 
   <h2>它能干什么</h2>
@@ -105,7 +105,7 @@
   <h2>最近的更新</h2>
   <table>
     <tr><th>版本</th><th>内容</th></tr>
-    <tr><td class="v">0.9.50</td><td>通知栏进度改为播放中 1 秒/暂停时 5 秒刷新（省电）；版本号单一来源 + bump/校验脚本；CI 增加 lint 与版本一致性检查；备份排除加密口令与诊断日志</td></tr>  <tr><td class="v">0.9.49</td><td>修复短视频播放进度记不住：判断「已看完」的窗口由固定 30 秒改为按片长 3%（5~30 秒），40~60 秒的片子不再看到一半就被清进度</td></tr>  <tr><td class="v">0.9.48</td><td>安装包改为 release 构建（不可调试、体积减少约 6 MB，签名不变可覆盖升级）；本版无功能改动</td></tr>  <tr><td class="v">0.9.47</td><td>播放页顶部 84 dp 不再响应亮度/音量手势，顶端下滑可以直接拉通知栏；其余区域手势不变</td></tr>  <tr><td class="v">0.9.46</td><td>本地视频可只显示指定目录（含子目录，设置里可改）；进目录/切 Tab 后记住滚动位置（重连 NAS 回到第一行）；日志导出前再加一道凭据闸门</td></tr>  <tr><td class="v">0.9.45</td><td>修「切后台回来再快进就停住、按播放键没反应」：回前台主动重建 NAS 播放、打开即定位不再闪跳；新增应用内查看/复制诊断日志；日志中的账号密码自动脱敏</td></tr>            </table>
+    <tr><td class="v">0.9.50-beta1</td><td>测试版：开启 R8，安装包 -28%（arm64 33→23.6 MB）；关键界面状态支持进程回收后恢复。抽取重构挪到 beta2</td></tr>  <tr><td class="v">0.9.50</td><td>通知栏进度改为播放中 1 秒/暂停时 5 秒刷新（省电）；版本号单一来源 + bump/校验脚本；CI 增加 lint 与版本一致性检查；备份排除加密口令与诊断日志</td></tr>  <tr><td class="v">0.9.49</td><td>修复短视频播放进度记不住：判断「已看完」的窗口由固定 30 秒改为按片长 3%（5~30 秒），40~60 秒的片子不再看到一半就被清进度</td></tr>  <tr><td class="v">0.9.48</td><td>安装包改为 release 构建（不可调试、体积减少约 6 MB，签名不变可覆盖升级）；本版无功能改动</td></tr>  <tr><td class="v">0.9.47</td><td>播放页顶部 84 dp 不再响应亮度/音量手势，顶端下滑可以直接拉通知栏；其余区域手势不变</td></tr>  <tr><td class="v">0.9.46</td><td>本地视频可只显示指定目录（含子目录，设置里可改）；进目录/切 Tab 后记住滚动位置（重连 NAS 回到第一行）；日志导出前再加一道凭据闸门</td></tr>  <tr><td class="v">0.9.45</td><td>修「切后台回来再快进就停住、按播放键没反应」：回前台主动重建 NAS 播放、打开即定位不再闪跳；新增应用内查看/复制诊断日志；日志中的账号密码自动脱敏</td></tr>            </table>
   <p class="note">完整记录见 <a href="https://github.com/MaizioO123/benbenyu-player/blob/main/CHANGELOG.md">CHANGELOG.md</a>；下载见 <a href="https://github.com/MaizioO123/benbenyu-player/releases">Releases</a>。</p>
 
   <h2>编译</h2>

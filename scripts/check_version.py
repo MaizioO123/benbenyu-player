@@ -43,16 +43,16 @@ def main():
     print("APP_VERSION = %s" % version)
 
     changelog = read("CHANGELOG.md")
-    top = re.search(r"^## \[([0-9]+\.[0-9]+\.[0-9]+)\]", changelog, re.M)
+    top = re.search(r"^## \[(\d[0-9A-Za-z.\-]*)\]", changelog, re.M)
     if not top:
         problems.append("CHANGELOG.md 找不到版本小节")
     elif top.group(1) != version:
         problems.append("CHANGELOG 顶部是 %s，应为 %s" % (top.group(1), version))
 
     for rel, pattern, label in [
-        ("README.md", r"当前版本 \*\*v([0-9.]+)\*\*", "README.md 当前版本"),
-        ("README.en.md", r"Current version: \*\*v([0-9.]+)\*\*", "README.en.md 当前版本"),
-        ("docs/index.html", r'<div class="ver">v([0-9.]+)</div>', "官网徽章"),
+        ("README.md", r"当前版本 \*\*v([0-9A-Za-z.\-]+)\*\*", "README.md 当前版本"),
+        ("README.en.md", r"Current version: \*\*v([0-9A-Za-z.\-]+)\*\*", "README.en.md 当前版本"),
+        ("docs/index.html", r'<div class="ver">v([0-9A-Za-z.\-]+)</div>', "官网徽章"),
     ]:
         text = read(rel)
         if not text:
@@ -66,7 +66,7 @@ def main():
 
     for rel in ("README.md", "README.en.md", "docs/index.html"):
         text = read(rel)
-        stale = sorted({v for v in re.findall(r"\?v=([0-9a-z.]+)", text) if v != version})
+        stale = sorted({v for v in re.findall(r"\?v=([0-9A-Za-z.\-]+)", text) if v != version})
         if stale:
             problems.append("%s 里有别的 ?v=：%s" % (rel, ", ".join(stale)))
 
