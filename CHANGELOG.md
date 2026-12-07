@@ -33,6 +33,24 @@
 
 ## [Unreleased]
 
+## [0.9.50] - 2026-12-08
+
+### 变更
+- **通知栏的进度刷新改为「播放中 1 秒、暂停时 5 秒」**：原来是无条件每秒刷新，暂停后也一直在跑；现在暂停时唤醒次数降到 1/5，通知内容仍然始终正确
+  - 试过"暂停就完全停掉 ticker"，但恢复播放的瞬间 `isPlaying()` 还没变 true，ticker 会立刻自停、再也不醒（实测通知卡在 0:27 不动）；常驻 + 降频是更稳的方案
+- **版本号改为单一来源**：`gradle.properties` 的 `APP_VERSION` / `APP_VERSION_CODE`，`app/build.gradle.kts` 直接读取
+  - 新增 `scripts/bump.py`：一条命令同步 `gradle.properties`、`releases.txt`、README 中英、官网的版本串与 `?v=`，并打印每处行号；CHANGELOG 里没有对应小节时拒绝执行
+  - 新增 `scripts/check_version.py`：校验 CHANGELOG 顶部、README 中英、官网徽章、所有 `?v=` 一致，**并校验 `versionCode` 严格递增**（手动发版最常见的事故是忘了 +1）
+- **CI 增加两个 job**：`lint`（`:app:lintArm64Debug`，`abortOnError` 已开）与 `version-check`（跑上面的校验脚本）
+- **备份排除敏感数据**：新增 `backup_rules.xml` / `data_extraction_rules.xml`，云备份与设备迁移都不再包含加密后的 NAS 口令（`mxlike_secure`）与诊断日志
+- **去掉 `usesCleartextTraffic`**：实测 libVLC 的 HTTP 走 native socket，不受 Android 明文策略限制，删掉后 http 流照常播放；保留它等于给将来任何 Java 层 HTTP 请求静默放行
+- 新增 `ROADMAP.md`：记录 1.0 门槛、1.0 之后的计划（拆 `PlaybackRecovery`/`SmbSession`、R8、工具链升级、i18n…）与"明确不做"的原因
+
+### 说明
+- 本版**没有用户可见的功能变化**，是工程化与省电的收尾；功能与 0.9.49 一致
+
+---
+
 ## [0.9.49] - 2026-12-07
 
 ### 修复

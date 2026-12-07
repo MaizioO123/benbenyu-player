@@ -1,3 +1,4 @@
 # 版本与 versionCode 对照表（bump.py 自动追加，check_version.py 校验单调递增）
 # 格式：<versionName> <versionCode>
 0.9.49 78
+0.9.50 79
