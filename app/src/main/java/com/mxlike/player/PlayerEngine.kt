@@ -219,6 +219,12 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
     /** 软解重试的策略状态机（阈值与规则见 PlaybackRecovery，带单测）。 */
     private val recovery = PlaybackRecovery()
 
+    /**
+     * 兜底：凭据优先走 `:smb-user`/`:smb-pwd` 媒体选项（不进 MRL，也就不会进日志）。
+     * 万一某个环境下这两个选项不生效导致认证失败，出错时用一次"凭据塞回 URL"的老路重试。
+     */
+    private var smbCredentialsInUrlFallback = false
+
     /** 软解状态变更计数，Compose 读它来刷新按钮文字。 */
 
     /** 最近一次 seek 的目标位置与发起时间，用于卡死诊断。 */
@@ -451,6 +457,22 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
                         " tracks=" + (runCatching { mediaPlayer.videoTracks?.size ?: 0 }.getOrDefault(0)),
                 )
                 Diagnostics.captureLogcat("解码错误")
+
+                // 兜底：SMB 凭据走媒体选项不生效（认证失败）时，用一次凭据塞回 URL 的老路重试
+                val srcNow = currentSource
+                if (!smbCredentialsInUrlFallback && smbUser.isNotEmpty() &&
+                    srcNow != null && srcNow.startsWith("smb://", ignoreCase = true)
+                ) {
+                    smbCredentialsInUrlFallback = true
+                    recovery.requestResumeAt(currentPosition())
+                    notice = "SMB 认证方式回退为兼容模式，正在重试"
+                    Diagnostics.log("Smb", "认证兜底：凭据改回 URL 重试")
+                    mainHandler.postDelayed({
+                        if (released) return@postDelayed
+                        start(srcNow, null)
+                    }, 300)
+                    return
+                }
                 val canRetry = recovery.canAutoSoftRetry(settings.hdrCompat.value, forceSoftDecode)
                 if (canRetry) {
                     recovery.onAutoSoftRetry(currentPosition())
@@ -982,7 +1004,9 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         // SMB 还要额外做一次路径编码（给 VLC 的 MRL 用），其它协议**不能**再编码，
         // 否则地址里的 %20 会变成 %2520。
         val mrl = if (isSmb) {
-            encodePath(buildSmbMrl(trimmed, user.trim(), password))
+            // 凭据不进 MRL（避免出现在任何日志/诊断里），改用 :smb-user/:smb-pwd
+            if (smbCredentialsInUrlFallback) encodePath(buildSmbMrl(trimmed, user.trim(), password))
+            else encodePath(buildSmbMrl(trimmed, "", ""))
         } else {
             withCredentials(trimmed, user.trim(), password)
         }
@@ -1350,6 +1374,12 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         if (source.startsWith("smb://", ignoreCase = true)) {
             // SMB 单独一份缓存：seek 后要重新填充的量，直接决定"跳转完多久出画面"
             media.addOption(":smb-caching=${settings.smbCachingMs.value}")
+            // 凭据走媒体选项（libVLC 3.6 支持 smb-user/smb-pwd）；兜底见 smbCredentialsInUrlFallback
+            if (smbUser.isNotEmpty() && !smbCredentialsInUrlFallback) {
+                media.addOption(":smb-user=" + smbUser)
+                media.addOption(":smb-pwd=" + smbPassword)
+                Diagnostics.log("Smb", "凭据走媒体选项 user=" + smbUser + " pwdLen=" + smbPassword.length)
+            }
         }
         if (startAtMs > 0) {
             // 打开即定位：避免"先出 0 秒的画面再跳到目标位置"的可见跳转

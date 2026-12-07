@@ -27,9 +27,12 @@ beta2 的工作是把 `PlayerEngine` 里的软解/卡死/假 EOF 状态改由它
 
 `smbUser` / `smbPassword` / `currentSmbPath` 与 `SmbUrl` 调用集中管理。
 
-顺带做一个实验：用 libVLC 的 `:smb-user=` / `:smb-pwd=` 媒体选项代替
-`smb://user:pass@host/path`。**预期偏低**——`:http-user` / `:http-pwd` 已实测无效
-（见 `PlayerEngine` 里那条注释），smb 变体多半也一样。失败就维持现状。
+用 libVLC 的 `:smb-user=` / `:smb-pwd=` 媒体选项代替 `smb://user:pass@host/path`。
+
+**已完成（2026-12-08）**：实测 libVLC 3.6 支持这两个选项，SMB 播放正常，
+日志里的 MRL 不再包含账号密码。保留了兜底：万一某个环境认证失败，出错时自动回退成
+"凭据塞回 URL"重试一次（`smbCredentialsInUrlFallback`）。原 `SmbSession` 抽取尚未做，
+目前只有 `smbUser`/`smbPassword`/`currentSmbPath` 三个字段，收益不大。
 
 ### 3. R8 + `shrinkResources`
 
