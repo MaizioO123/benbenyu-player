@@ -58,16 +58,22 @@ $env:ANDROID_HOME = "$ws\build-env\sdk"; $env:ANDROID_SDK_ROOT = $env:ANDROID_HO
 $env:GRADLE_USER_HOME = "$ws\build-env\gradle-home"
 $env:TEMP = "$ws\build-temp"; $env:TMP = "$ws\build-temp"
 & "$ws\mxlike-build\mxlike\gradlew.bat" -p "$ws\mxlike-build\mxlike" --console=plain `
-    "-Pkotlin.compiler.execution.strategy=in-process" app:lintDebug
+    "-Pkotlin.compiler.execution.strategy=in-process" app:lintDebug `
+    app:assembleArm64Release app:assembleX86Release app:testArm64DebugUnitTest
 ```
 
-产物：`mxlike-build\mxlike\app\build\outputs\apk\debug\app-debug.apk`
+产物（**发版用 release 变体**，不再发 debug）：
+
+- `mxlike-build\mxlike\app\build\outputs\apk\arm64\release\app-arm64-release.apk`
+- `mxlike-build\mxlike\app\build\outputs\apk\x86\release\app-x86-release.apk`
+
+为什么用 release：`application-debuggable` 为 false（`adb run-as` 读不到应用数据）、体积小约 6 MB、ART 优化完整；**签名与 debug 包相同**（`keystore/benbenyu.jks` 存在时两个 buildType 都用它），所以老用户仍可覆盖升级。libVLC 的 `--verbose=2` 只在 `BuildConfig.DEBUG` 下才加，release 不会打印带凭据的 MRL。
 
 核对两件事（两条都必须对）：
 
 ```powershell
 # 版本号 / ABI（发版必须是 arm64-v8a only）
-& "$ws\build-env\sdk\build-tools\35.0.0\aapt2.exe" dump badging <apk> | Select-String "versionName|native-code"
+& "$ws\build-env\sdk\build-tools\35.0.0\aapt2.exe" dump badging <apk> | Select-String "versionName|native-code|debuggable"
 
 # 签名证书（应始终是 6a3606…dd2，否则老版本无法覆盖升级）
 & "$ws\build-env\sdk\build-tools\35.0.0\apksigner.bat" verify --print-certs <apk>
@@ -258,7 +264,7 @@ adb shell content call --uri content://media --method scan_volume --arg external
 ```markdown
 - [ ] versionCode +1、versionName 已改
 - [ ] CHANGELOG 已写（Unreleased → 新版本小节 + 日期）
-- [ ] assembleDebug 通过、lintDebug 通过
+- [ ] assembleArm64Release / assembleX86Release 通过、lintDebug 通过、单测通过
 - [ ] APK 版本号 / arm64 only / 证书 SHA-256 = 6a3606…dd2
 - [ ] dist 与 deliverables 各放一份，旧包进 dist\archive
 - [ ] 发布副本已排除 keystore / keystore.properties / local.properties / build
