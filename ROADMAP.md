@@ -54,9 +54,20 @@ AGP 9 / Kotlin 2.2 / Gradle 9 / targetSdk 36 放在一次升级里做。
 以后如果真要做，顺序记在这里：先迁三个 Screen 的按钮/菜单/提示，逻辑层的错误消息改成
 资源 id 或错误码，再由 UI 翻译。**不要在代码里预埋"以后要 i18n"的结构**。
 
-### 6. Media3 `MediaSessionService`
+### 6. Media3 `MediaSessionService` —— 2026-12-08 决定暂不做
 
 替代现在的 `MediaSessionCompat` + 前台服务。为一个通知栏换整套媒体会话，收益与风险都要算。
+
+**决定：暂不做，改动太大**。要点存档：
+
+- **不能换播放内核**：`ExoPlayer` 会丢掉 ASS 渲染、SMB 直连、AVI/TS 与冷门编码。
+  可行路径只有 `SimpleBasePlayer` 包一层 libVLC（约 400~600 行适配）
+- 收益集中在蓝牙耳机/车机/锁屏：规范的媒体键、锁屏卡片、Android Auto
+- 代价：通知栏要放弃现在的自定义紧凑布局、前台服务与音频焦点重写、**必须真机验蓝牙**、
+  约 2 个版本周期，且第一版容易在蓝牙/锁屏留边角问题
+- 现状实测够用：通知栏进度与媒体键都正常（0.9.52 验过 `PLAYING → PAUSED`）
+- 中间方案（真要动时先走这条）：保留 `PlaybackService` 与通知布局，只把
+  `MediaSessionCompat` 换成 Media3 的 `MediaSession`，风险小一半
 
 ### 7. 其它工程化
 
@@ -81,6 +92,8 @@ AGP 9 / Kotlin 2.2 / Gradle 9 / targetSdk 36 放在一次升级里做。
 - **播放统计面板**：一个人用，不需要数据看板
 - **多语言 / i18n**：界面就写中文，不抽 `strings.xml`（2026-12-08 决定）。为此不做
   `values-en/`、不改造约 600 处字面量；如将来有英文用户需求再单独评估
+- **Media3 / ExoPlayer 迁移**：换内核会丢 ASS/SMB/冷门格式；只换会话层（`SimpleBasePlayer`
+  包 libVLC）收益集中在蓝牙/车机，改动面大（2026-12-08 决定暂不做，详见「1.0 之后」第 6 条）
 - **浅色主题**：播放器的取向就是黑底
 - **Dolby Vision（尤其 profile 5）**：没有 HDR10 兼容层，需要 DV 专用硬解；
   libVLC 3.x 和 MX 都不请求 `video/dolby-vision`，只能按普通 HEVC 解、画面偏色
