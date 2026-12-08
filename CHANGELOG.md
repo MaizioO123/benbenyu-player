@@ -33,6 +33,34 @@
 
 ## [Unreleased]
 
+## [0.9.52] - 2026-12-08
+
+> 正式版。把 0.9.52-beta1/beta2 的内容转正：工具链升级、音轨菜单修复、edge-to-edge 适配。
+
+### 修复
+- **「音轨」菜单里列出的是字幕文件（.ass），真正的音轨看不到**
+  - 原因：音轨对话框误用了 `subtitleTracks()`（从字幕对话框复制时漏改）；`audioTracksDetailed()` 的去重键也查错了表（查外挂字幕名，应为外挂音轨名）
+  - 修复后显示 `Track 1 - [Japanese] 日语 · MPEG AAC AUDIO · 2声道`，与「视频信息」面板一致
+  - 实测：双音轨 MKV 切换正常；挂外挂音轨后 `audioTracks` 从 2 变 3
+- **targetSdk 36 强制 edge-to-edge 后，浏览页内容会顶到状态栏底下**（标题与状态栏图标重叠）：根容器加 `systemBarsPadding()`；播放页仍是沉浸式，不受影响
+- **截图（`Screenshots`）的线程模型**：原来在 UI 线程做解码和文件写入，新工具链的 lint 会报 `ThreadConstraint`；改成"重活在后台线程、结果回主线程"
+
+### 变更
+- **Gradle 8.9 → 9.9.3**、**AGP 8.7.3 → 9.5.3**、**Kotlin 2.0.21 → 2.5.0**
+  - AGP 9 内置 Kotlin 支持：移除 `org.jetbrains.kotlin.android` 插件，`kotlinOptions` 改为 `kotlin.compilerOptions`
+- **Compose BOM 2024.10.01 → 2026.06.01**（更新的 BOM 要求 compileSdk 37，本地与 CI 的 SDK 是 36）
+- **compileSdk / targetSdk 35 → 36**、build-tools 36.1.0
+- 依赖小版本跟进：activity-compose 1.11.0、core-ktx 1.16.0、lifecycle 2.9.2
+
+### 测试
+- 单测 **79 个**（新增 `SubtitleRealFileTest`：用 NAS 上《海盗电台》的**真实** GB18030 / Big5 字幕文件验证编码判定，文件未做任何转码）
+- 模拟器回归 36 项通过：本地/NAS 播放、AVI 跳转、封面、字幕（自动挂载/切换/关闭/偏移/GB18030 渲染）、双音轨切换、外挂音轨、后台播放开关、PiP、截图、http 网络播放、SAF 目录浏览等
+- 未覆盖：10bit HEVC 硬解、蓝牙音画同步、HDMI 直通（需真机）；A-B 三态文案在无头环境抓取不稳，未取到证据
+
+---
+
+---
+
 ## [0.9.52-beta2] - 2026-12-08
 
 > 测试版（prerelease）。回归测试中发现并修复的问题。
