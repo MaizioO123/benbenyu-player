@@ -17,8 +17,8 @@ class SmbSessionTest {
     fun `默认不把凭据写进播放 MRL`() {
         val s = SmbSession()
         s.setCredentials("nasuser", "secret")
-        val mrl = s.playbackMrl("smb://192.168.1.211/public/movie/embya.mkv")
-        assertEquals("smb://192.168.1.211/public/movie/embya.mkv", mrl)
+        val mrl = s.playbackMrl("smb://192.0.2.10/public/movie/embya.mkv")
+        assertEquals("smb://192.0.2.10/public/movie/embya.mkv", mrl)
         assertFalse(mrl.contains("nasuser"))
         assertFalse(mrl.contains("secret"))
         assertTrue(s.useMediaOptions)
@@ -29,8 +29,8 @@ class SmbSessionTest {
         val s = SmbSession()
         s.setCredentials("nasuser", "p@ss word")
         s.enableUrlFallback()
-        val mrl = s.playbackMrl("smb://192.168.1.211/public/movie/剧集 01.mkv")
-        assertTrue(mrl.startsWith("smb://nasuser:p%40ss%20word@192.168.1.211/"), "实际：$mrl")
+        val mrl = s.playbackMrl("smb://192.0.2.10/public/movie/剧集 01.mkv")
+        assertTrue(mrl.startsWith("smb://nasuser:p%40ss%20word@192.0.2.10/"), "实际：$mrl")
         assertTrue(mrl.endsWith("%E5%89%A7%E9%9B%86%2001.mkv"), "中文和空格要编码，实际：$mrl")
         assertFalse(s.useMediaOptions, "回退后不再走媒体选项")
     }
