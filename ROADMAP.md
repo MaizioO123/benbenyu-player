@@ -75,6 +75,14 @@
 
 - **锁屏儿童锁**（锁屏后禁止退出/切应用）
 - **WebDAV / 目录浏览式 FTP**（现在只能按地址播单个文件，不能浏览目录）
+  - ⚠️ **实现前必须先定 cleartext 策略**（2026-12-08 评估，见下）：manifest 里已删
+    `usesCleartextTraffic`、也没有 `networkSecurityConfig`，targetSdk 36 下 **Java 侧 HTTP 客户端**
+    （OkHttp / HttpURLConnection）访问 `http://` 会被系统直接拒，表现为"连不上、没有报错"
+  - 注意边界：**libVLC 播放 `http://` 不受影响**（native socket，不走 NetworkSecurityPolicy），
+    受限的只是将来用来列目录的 Kotlin/Java HTTP 层
+  - 二选一：**A. 只支持 `https://`**；**B. 加 `networkSecurityConfig` 的
+    `<base-config cleartextTrafficPermitted="true">`**（NSC 的 domain 是静态的，无法为运行时输入的
+    任意主机开洞，所以 B 实际等于全局放行；内网自用播放器可接受，但要在 README 写明是有意为之）
 - **投屏（DLNA / Chromecast）**
 - **列表多选批量操作**
 
@@ -83,6 +91,10 @@
 - **双指缩放 / 平移**：与现有手势（竖滑亮度/音量）冲突，MX 的手势才是基准
 - **章节导航**：片源多为压制组的单文件，几乎不带章节
 - **播放统计面板**：一个人用，不需要数据看板
+- **预测性返回动效（`PredictiveBackHandler`）**：2026-12-08 评估后不做。targetSdk 36 默认启用预测性
+  返回，我们用的是 legacy `BackHandler`，手势返回没有"预览上一屏"动画（观感上"滑一下硬切"），
+  功能不受影响。要改得动三处 `BackHandler`——播放页退出、目录回上级（本地/NAS/历史三种状态）、
+  设置子页，回归成本大于观感收益
 - **浅色主题**：播放器的取向就是黑底
 - **多语言 / i18n**：见上
 - **Media3 / ExoPlayer 迁移**：见上
