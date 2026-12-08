@@ -106,5 +106,23 @@ def main():
     print("\n下一步：python scripts/check_version.py 复核")
 
 
+def refresh_site_changelog():
+    """发版时顺手重新生成官网「最近的更新」表（缺人工文案的版本自动从 CHANGELOG 取第一条）。
+
+    失败只警告，不阻塞发版。
+    """
+    import subprocess
+    import sys
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gen_site_changelog.py")
+    if not os.path.exists(script):
+        return
+    result = subprocess.run([sys.executable, script], capture_output=True, text=True)
+    if result.returncode == 0:
+        print("  " + (result.stdout or "").strip())
+    else:
+        print("  [warn] 官网更新表生成失败：" + ((result.stderr or result.stdout or "").strip()[:200]))
+
+
 if __name__ == "__main__":
     main()
+    refresh_site_changelog()

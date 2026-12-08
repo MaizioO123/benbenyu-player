@@ -267,3 +267,13 @@ adb shell content call --uri content://media --method scan_volume --arg external
 - [ ] Release 已建，APK 资产已挂，说明指向 CHANGELOG
 - [ ] Pages 站点能打开、截图正常显示
 ```
+
+## 官网「最近的更新」表格
+
+`docs/index.html` 里那张表**不再手写**（以前漏过一次）。
+
+- 人工卖点放 `scripts/site_highlights.json`（版本 → 一句话），优先使用
+- 没有人工文案的版本，自动取 `CHANGELOG.md` 该版本第一条 bullet
+- 行按 `releases.txt` 倒序，只输出最近 12 行
+- `bump.py` 发版时会自动跑 `scripts/gen_site_changelog.py`；也可以手动跑
+- 插入位置由 `<!-- site-changelog:begin -->` / `<!-- site-changelog:end -->` 标记
