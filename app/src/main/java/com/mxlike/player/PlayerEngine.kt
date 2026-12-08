@@ -767,6 +767,12 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         /** 回前台主动重建 SMB 播放是否已排队（避免重复）。 */
     private var foregroundRebuildScheduled = false
 
+    /** 排队中的重建任务（只用于去重/排查，不主动取消）。 */
+    private var foregroundRebuildTask: Runnable? = null
+
+    /** 本次回到前台的时刻：用来判断"跳转是不是回前台之后发生的"。 */
+    private var foregroundAtMs = 0L
+
     /**
      * 方案 A：回前台时主动重建 SMB 播放。
      *
@@ -782,23 +788,46 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         if (pos < 2_000L) return
         if (foregroundRebuildScheduled) return
         foregroundRebuildScheduled = true
-        mainHandler.postDelayed({
+        val task = Runnable {
             foregroundRebuildScheduled = false
-            if (released) return@postDelayed
-            val s = currentSource ?: return@postDelayed
-            if (!s.startsWith("smb://", ignoreCase = true)) return@postDelayed
-            // 用户已经在拖动进度条：让用户操作先走，别抢
-            if (SystemClock.elapsedRealtime() - lastSeekAtMs < 800) return@postDelayed
+            if (released) return@Runnable
+            val s = currentSource ?: return@Runnable
+            if (!s.startsWith("smb://", ignoreCase = true)) return@Runnable
+            val now = SystemClock.elapsedRealtime()
+            val sinceSeek = if (lastSeekAtMs > 0L) now - lastSeekAtMs else Long.MAX_VALUE
+            // 只认"回到前台之后"发生过的跳转（切后台之前拖的进度条不算）。
+            val seekAfterForeground = lastSeekAtMs > foregroundAtMs && foregroundAtMs > 0L
+            // 用户在回前台后自己拖过进度条：重建必须落在"他要的位置"。
+            // 用 currentPosition() 会读到 seek 生效前的旧值，表现就是"闪到目标画面又跳回后台前"。
+            // 只要有跳转就重建，不跳过：切后台掐断 SMB 连接是"静默"的，
+            // 位置看着在走也不能证明还能读数据；漏掉重建会退化成"卡住/播放键没反应"。
+            // 唯一的差别是位置用"跳转目标"，避免用旧值把人拽回后台前。
+            if (seekAfterForeground && lastSeekTargetMs >= 2_000L) {
+                val target = lastSeekTargetMs
+                Diagnostics.log(
+                    "Recover",
+                    "回前台重建（按跳转目标）：目标=" + formatDurationMs(target) +
+                        " 当前=" + formatDurationMs(currentPosition()),
+                )
+                recovery.requestResumeAt(target)
+                start(s, null)
+                return@Runnable
+            }
+            // 用户正在拖动：让用户操作先走，别抢
+            if (sinceSeek < 800L) return@Runnable
             val p = currentPosition()
-            if (p < 2_000L) return@postDelayed
+            if (p < 2_000L) return@Runnable
             Diagnostics.log("Recover", "回前台主动重建 SMB 播放：pos=" + formatDurationMs(p))
             recovery.requestResumeAt(p)
             start(s, null)
-        }, 1_500)
+        }
+        foregroundRebuildTask = task
+        mainHandler.postDelayed(task, 1_500)
     }
 
     fun onReturnToForeground(shouldPlay: Boolean) {
         if (released) return
+        foregroundAtMs = SystemClock.elapsedRealtime()
         Diagnostics.log(
             "Surface",
             "回前台 shouldPlay=" + shouldPlay +
