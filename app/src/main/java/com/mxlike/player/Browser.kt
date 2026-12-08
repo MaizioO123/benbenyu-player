@@ -312,13 +312,15 @@ class SmbBrowser {
     fun connect(user: String, password: String): String? {
         lastError = null
         return try {
-            val properties = java.util.Properties()
-            val base = BaseContext(PropertyConfiguration(properties))
+            // 超时统一走 SmbTimeouts：空 Properties 会用 jcifs 默认的 35s/60s，连不上要等半天
+            val started = System.currentTimeMillis()
+            val base = BaseContext(PropertyConfiguration(SmbTimeouts.properties()))
             cifsContext = if (user.isBlank()) {
                 base
             } else {
                 base.withCredentials(NtlmPasswordAuthenticator("", user, password))
             }
+            Diagnostics.log("Smb", "connect 完成 " + (System.currentTimeMillis() - started) + "ms")
             null
         } catch (t: Throwable) {
             cifsContext = null

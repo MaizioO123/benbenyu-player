@@ -89,7 +89,7 @@ internal class SmbSession {
             if (seg.isEmpty()) seg else Uri.decode(seg)
         }
         val url = "smb://" + authority.substring(at + 1) + rawPath
-        val base = jcifs.context.BaseContext(jcifs.config.PropertyConfiguration(java.util.Properties()))
+        val base = jcifs.context.BaseContext(jcifs.config.PropertyConfiguration(SmbTimeouts.properties()))
         val cifs = if (effectiveUser.isBlank()) base
         else base.withCredentials(jcifs.smb.NtlmPasswordAuthenticator("", effectiveUser, effectivePass))
         jcifs.smb.SmbFile(url, cifs).openInputStream().use { it.readBytes() }

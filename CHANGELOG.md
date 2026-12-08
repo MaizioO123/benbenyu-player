@@ -33,6 +33,23 @@
 
 ## [Unreleased]
 
+## [0.9.54-beta3] - 2026-12-08
+
+> 测试版（prerelease）。修 NAS 连不上时要等很久才报错。
+
+### 修复
+- **NAS 连不上时"放着半天才提示失败"**
+  - 原因：`NasBrowser.connect()` 建 jcifs 上下文时用的是**空 Properties**，等于走默认值（`connTimeout` 35 秒、`responseTimeout` 60 秒），连不上还会按 share/目录重试，累积分级到几分钟
+  - 现在统一走 `SmbTimeouts`：**TCP 建连 5 秒、响应/读 8 秒**；`SmbSession.readBytes`（外挂字幕）和 `listNearbySubtitles`（同目录字幕）也用同一份
+  - 新增日志 `Smb: connect 完成 Xms`
+- 实测：连不可达地址（`smb://192.0.2.1/share`）**6.3 秒**报「连接不上：检查地址和网络」；正常 NAS 列举 21 个目录仍 3.5 秒
+
+### 验证
+- 单测 85 个 0 失败、lint 通过
+- 模拟器：不可达 6.3s 失败、正常 NAS 3.5s 出目录
+
+---
+
 ## [0.9.54-beta2] - 2026-12-08
 
 > 测试版（prerelease）。NAS 封面生成省电 + 不抢带宽；缓存与超时按实测调整。

@@ -151,7 +151,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         val user = smbUser
         val pass = smbPassword
         val cifs = runCatching {
-            val base = jcifs.context.BaseContext(jcifs.config.PropertyConfiguration(java.util.Properties()))
+            val base = jcifs.context.BaseContext(jcifs.config.PropertyConfiguration(SmbTimeouts.properties()))
             if (user.isBlank()) base
             else base.withCredentials(jcifs.smb.NtlmPasswordAuthenticator("", user, pass))
         }.getOrNull() ?: return emptyList()
