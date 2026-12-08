@@ -1461,6 +1461,18 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             media.addOption(":demux=avformat")
             Diagnostics.log("Media", "AVI 片源：强制软解 + 使用 avformat 解复用器")
         }
+        // .ts / .m2ts / .mts 也强制走 avformat 解复用器：
+        // 实测有"后缀写 .ts、实际是 MP4（ftypmp42）"的片源，libVLC 按后缀选 mpegts 解复用器
+        // 会解不出来 —— 表现是时长未知（0:00）、进度条失效、点快进直接跳到末尾。
+        // avformat 按内容识别容器，MP4 和真 TS 都能处理，真 TS 的 seek 也走它的字节估算。
+        val name = displayNameOf(source, uri)
+        val isTsLike = name.endsWith(".ts", ignoreCase = true) ||
+            name.endsWith(".m2ts", ignoreCase = true) ||
+            name.endsWith(".mts", ignoreCase = true)
+        if (isTsLike) {
+            media.addOption(":demux=avformat")
+            Diagnostics.log("Media", "TS 类片源：使用 avformat 解复用器（按内容识别容器）")
+        }
         if (!source.startsWith("content://") && !source.startsWith("file://")) {
             media.addOption(":network-caching=${settings.networkCachingMs.value}")
         }
