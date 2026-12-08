@@ -1639,7 +1639,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             val poll = object : Runnable {
                 override fun run() {
                     if (released || resumeApplied) return
-                    val now = currentPosition()
+                    val now = rawPosition()
                     val landed = now > 0 && kotlin.math.abs(now - target) <= 2_000L
                     if (landed) {
                         hideResumeMask("已落到 " + formatDurationMs(now))
@@ -2150,6 +2150,9 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         speedState = clamped
         mediaPlayer.rate = clamped
     }
+
+    /** 播放器真实位置：内部判断（定位是否生效、是否卡住）必须用它，不能用被遮罩覆盖的 [currentPosition]。 */
+    private fun rawPosition(): Long = if (released) 0L else mediaPlayer.time.coerceAtLeast(0L)
 
     fun currentPosition(): Long {
         if (released) return 0L
