@@ -785,7 +785,7 @@ fun BrowserScreen(
                                             currentUrl =
                                                 if (serverUrl.endsWith("/")) serverUrl else "$serverUrl/"
                                             nasRoot = currentUrl.trimEnd('/')
-                                            Diagnostics.log("Nav", "NAS 连接成功，根 = " + nasRoot)
+                                            Diagnostics.log("Smb", "SMB 上下文已建立（未验证网络），根 = " + nasRoot)
                                         }
                                     }
                                 }

@@ -41,7 +41,7 @@
 - **NAS 连不上时"放着半天才提示失败"**
   - 原因：`NasBrowser.connect()` 建 jcifs 上下文时用的是**空 Properties**，等于走默认值（`connTimeout` 35 秒、`responseTimeout` 60 秒），连不上还会按 share/目录重试，累积分级到几分钟
   - 现在统一走 `SmbTimeouts`：**TCP 建连 5 秒、响应/读 8 秒**；`SmbSession.readBytes`（外挂字幕）和 `listNearbySubtitles`（同目录字幕）也用同一份
-  - 新增日志 `Smb: connect 完成 Xms`
+  - 新增日志 `Smb: connect 完成 Xms`；原来那行 `Nav: NAS 连接成功` 改成 `Smb: SMB 上下文已建立（未验证网络）`——它只表示上下文建好了，不代表网络通
 - 实测：连不可达地址（`smb://192.0.2.1/share`）**6.3 秒**报「连接不上：检查地址和网络」；正常 NAS 列举 21 个目录仍 3.5 秒
 
 ### 验证
