@@ -10,21 +10,21 @@
 
 支持 **arm64-v8a**（手机/平板）与 **x86_64**（模拟器、WSA 等）两种 ABI，Release 里提供两个独立安装包。
 
-当前版本 **v0.9.52-beta1**：可编译出可安装的 APK（本地 `./gradlew :app:assembleArm64Release`，CI 用 debug 变体只做编译检查）；NAS 浏览、播放、封面（含文件夹封面）均已在真机/模拟器实测通过。
+当前版本 **v0.9.52-beta2**：可编译出可安装的 APK（本地 `./gradlew :app:assembleArm64Release`，CI 用 debug 变体只做编译检查）；NAS 浏览、播放、封面（含文件夹封面）均已在真机/模拟器实测通过。
 
 ## 截图
 
 | NAS 目录（文件夹自动取帧当封面） | 播放页（外挂字幕 + 手势控制条） |
 |---|---|
-| <img src="docs/images/home.jpg?v=0.9.52-beta1" width="430" alt="NAS 目录"> | <img src="docs/images/player.jpg?v=0.9.52-beta1" width="430" alt="播放页"> |
+| <img src="docs/images/home.jpg?v=0.9.52-beta2" width="430" alt="NAS 目录"> | <img src="docs/images/player.jpg?v=0.9.52-beta2" width="430" alt="播放页"> |
 
 | 设置（9 个分类） | 播放设置（蓝色选中态） |
 |---|---|
-| <img src="docs/images/settings.jpg?v=0.9.52-beta1" width="430" alt="设置"> | <img src="docs/images/settings-play.jpg?v=0.9.52-beta1" width="430" alt="播放设置"> |
+| <img src="docs/images/settings.jpg?v=0.9.52-beta2" width="430" alt="设置"> | <img src="docs/images/settings-play.jpg?v=0.9.52-beta2" width="430" alt="播放设置"> |
 
 | 字幕菜单（NAS 同目录 / 轨道切换） | 网络播放（只填地址，不做目录浏览） |
 |---|---|
-| <img src="docs/images/subtitles.jpg?v=0.9.52-beta1" width="430" alt="字幕菜单"> | <img src="docs/images/network.jpg?v=0.9.52-beta1" width="430" alt="网络播放"> |
+| <img src="docs/images/subtitles.jpg?v=0.9.52-beta2" width="430" alt="字幕菜单"> | <img src="docs/images/network.jpg?v=0.9.52-beta2" width="430" alt="网络播放"> |
 
 ## 内核选型
 
@@ -112,7 +112,7 @@ JDK 17 + Android SDK Platform 35 + build-tools 35.0.0。Gradle 由 wrapper 提�
 
 ## 状态
 
-当前 **v0.9.52-beta1**，逐版改动见 [CHANGELOG.md](CHANGELOG.md)；1.0 之后的计划见 [ROADMAP.md](ROADMAP.md)。已完成的功能见上面「功能」一节，这里只列**还没做的**：
+当前 **v0.9.52-beta2**，逐版改动见 [CHANGELOG.md](CHANGELOG.md)；1.0 之后的计划见 [ROADMAP.md](ROADMAP.md)。已完成的功能见上面「功能」一节，这里只列**还没做的**：
 
 - 锁屏儿童锁
 - WebDAV / 目录浏览式 FTP 源（现在只能按地址播单个文件）

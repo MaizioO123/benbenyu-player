@@ -1106,7 +1106,9 @@ fun PlayerScreen(
                         if (tracks.isEmpty()) {
                             Text("没有可切换的音轨", fontSize = 12.sp)
                         }
-                        engine.subtitleTracks().forEach { track ->
+                        // 这里必须用 audioTracks()：之前误用了 subtitleTracks()，
+                        // 结果是"音轨"菜单里列出的是字幕文件（.ass），真正的音轨反而看不到
+                        tracks.forEach { track ->
                             val selected = engine.currentAudioTrack() == track.id
                             TextButton(
                                 onClick = {

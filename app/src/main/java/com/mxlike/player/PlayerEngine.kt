@@ -1610,9 +1610,9 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         if (released) return emptyList()
         val descriptions = mediaPlayer.audioTracks ?: return emptyList()
         val meta = mediaTrackMap()
-        // 同一个字幕文件被挂两次时（自动匹配 + 记忆里的手动加载），libVLC 会给出两条完全
-        // 相同的轨道；这里按显示名去重，菜单里只留一条。
-        val unique = descriptions.distinctBy { desc -> externalSubtitleNames[desc.id] ?: desc.name }
+          // 同一个外挂音轨被挂两次时按"外挂名 : 原生名"去重；不能查外挂字幕表（复制粘贴错）
+          // 之前误用 externalSubtitleNames，会把音轨当字幕处理
+          val unique = descriptions.distinctBy { desc -> externalAudioNames[desc.id] ?: desc.name }
         return unique.map { desc ->
             val track = meta[desc.id]
             val language = languageLabel(track?.language ?: "")
