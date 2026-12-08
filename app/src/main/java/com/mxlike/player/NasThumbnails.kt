@@ -51,6 +51,17 @@ object NasThumbnails {
      */
     private val SAMPLE_PCTS = floatArrayOf(0.25f, 0.45f, 0.65f, 0.80f, 0.12f)
 
+    /**
+     * NAS 上只取两个点。
+     *
+     * 每个采样点都是一次 seek + 读取；机械盘走 SMB 时单次要几秒，5 个点会把一张封面拖到十几秒。
+     * 实测 2 个点仍能避开纯黑场/台标（分数不够时还会用 OPTION_CLOSEST 兜底）。
+     */
+    private val SAMPLE_PCTS_SMB = floatArrayOf(0.30f, 0.65f)
+
+    private fun samplePctsFor(entry: Entry): FloatArray =
+        if (entry.kind == EntryKind.SMB) SAMPLE_PCTS_SMB else SAMPLE_PCTS
+
     /** 亮度标准差到 32 就算「有内容的画面」，不用再试下一个点。 */
     private const val GOOD_SCORE = 32
     private const val RENDER_TIMEOUT_MS = 8_000L
@@ -98,6 +109,12 @@ object NasThumbnails {
      * 旧批次还没开工的请求直接丢掉——不会在用户已经离开的目录上继续读 NAS。
      */
     @Volatile private var warmScope = 0L
+
+    /** 已启动的 worker 数（含超时补的），用来兜住线程堆积。 */
+    private val startedWorkers = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** 线程上限：正常 2 个 + 最多再补 2 个。 */
+    private const val MAX_WORKERS = 4
 
     /** 滚动中暂停封面生成：别和列表/滚动抢 SMB 带宽与 CPU。 */
     @Volatile
@@ -275,6 +292,12 @@ object NasThumbnails {
     }
 
     private fun spawnWorker() {
+        // 线程上限：以前每次超时都补一个，坏文件多了会越积越多、互相抢机械盘 IO
+        if (startedWorkers.get() >= MAX_WORKERS) {
+            Diagnostics.log("Thumb", "worker 已达上限 " + MAX_WORKERS + "，不再补")
+            return
+        }
+        startedWorkers.incrementAndGet()
         Thread({
             while (true) {
                 // 暂停时不取新任务：队列里的请求留着，恢复后继续
@@ -319,6 +342,7 @@ object NasThumbnails {
 
     /** 工位线程里的实际取图：缓存 → 找视频 → 取帧。 */
     private fun produce(req: Req): Bitmap? {
+        val activeSource = java.util.concurrent.atomic.AtomicReference<SmbDataSource?>(null)
         val entry = req.entry
         val cifs = req.cifs
         cached(req.context, entry)?.let { return it }
@@ -327,18 +351,29 @@ object NasThumbnails {
         val guard = watchdog.schedule({
             if (settled.compareAndSet(false, true)) {
                 skipped.add(k)
+                // 关键：真正把底层连接关掉，让卡在 native 里的读抛异常退出
+                runCatching { activeSource.get()?.close() }
                 spawnWorker()     // 这个工位大概率卡死了，补一个顶上
                 Diagnostics.log("Thumb", "取封面超时（" + RENDER_TIMEOUT_MS / 1000 + "s），跳过：" + entry.name)
             }
         }, RENDER_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         return try {
             val media = if (entry.isDir) firstVideoIn(entry, cifs) else entry
+            // 文件夹封面：如果它里面第一个视频的封面已经有缓存，直接复刻一份，省一次解码
+            if (entry.isDir && media != null) {
+                cached(req.context, media)?.let { bitmap ->
+                    memory.put(k, bitmap)
+                    storeDisk(req.context, entry, bitmap)
+                    Diagnostics.log("Thumb", "文件夹封面复用视频缓存 " + entry.name + " ← " + media.name)
+                    return@produce bitmap
+                }
+            }
             if (media == null) {
                 Diagnostics.log("Thumb", "文件夹里没有视频：" + entry.name)
                 markNegative(req.context, entry, persist = false)
                 null
             } else {
-                render(req.context, cacheEntry = entry, media = media, cifs = cifs)
+                renderTimed(req.context, cacheEntry = entry, media = media, cifs = cifs, activeSource = activeSource)
             }
         } finally {
             guard.cancel(false)
@@ -354,9 +389,16 @@ object NasThumbnails {
      * `电影/BDMV/STREAM/00001.m2ts` 这种结构都有封面，又不会在 NAS 上无限递归。
      */
     private fun firstVideoIn(dir: Entry, cifs: CIFSContext): Entry? {
+        val started = System.currentTimeMillis()
         val direct = videosIn(dir, cifs)
-        if (direct.isNotEmpty()) return direct.first()
-        return descend(dir, cifs, 0, intArrayOf(FIND_BUDGET))
+        val found = if (direct.isNotEmpty()) direct.first()
+        else descend(dir, cifs, 0, intArrayOf(FIND_BUDGET))
+        Diagnostics.log(
+            "Thumb",
+            "文件夹封面找视频 " + (System.currentTimeMillis() - started) + "ms 本层=" + direct.size +
+                " 命中=" + (found?.name ?: "无") + "：" + dir.name,
+        )
+        return found
     }
 
     private fun descend(dir: Entry, cifs: CIFSContext, depth: Int, budget: IntArray): Entry? {
@@ -384,17 +426,36 @@ object NasThumbnails {
             .orEmpty()
 
     /** 取帧：把 [media] 的帧存到 [cacheEntry] 的缓存槽里（文件夹复用它里面视频的帧）。 */
+    private fun renderTimed(
+        context: Context,
+        cacheEntry: Entry,
+        media: Entry,
+        cifs: CIFSContext,
+        activeSource: java.util.concurrent.atomic.AtomicReference<SmbDataSource?>? = null,
+    ): Bitmap? {
+        val started = System.currentTimeMillis()
+        val result = render(context, cacheEntry, media, cifs, activeSource)
+        Diagnostics.log(
+            "Thumb",
+            "取帧 " + (System.currentTimeMillis() - started) + "ms " + (if (result != null) "ok" else "失败") +
+                "：" + media.name,
+        )
+        return result
+    }
+
     private fun render(
         context: Context,
         cacheEntry: Entry,
         media: Entry,
         cifs: CIFSContext,
+        activeSource: java.util.concurrent.atomic.AtomicReference<SmbDataSource?>? = null,
     ): Bitmap? {
         val started = System.currentTimeMillis()
         var source: SmbDataSource? = null
         var retriever: MediaMetadataRetriever? = null
         return try {
             source = SmbDataSource(media.path, cifs)
+            activeSource?.set(source)
             retriever = MediaMetadataRetriever()
             retriever.setDataSource(source)
             val durationMs = retriever
@@ -448,7 +509,8 @@ object NasThumbnails {
         var best: Bitmap? = null
         var bestScore = Int.MIN_VALUE
         val trace = StringBuilder()
-        for (base in SAMPLE_PCTS) {
+        val pcts = samplePctsFor(media)
+        for (base in pcts) {
             val pct = (base + jitter).coerceAtMost(0.9f)
             val t = (durationMs * pct).toLong().coerceAtLeast(1_000L)
             val frame = runCatching {
@@ -468,7 +530,7 @@ object NasThumbnails {
         }
         if (best == null) {
             // 关键帧都取不到时再试「就近帧」：某些编码/容器只有非关键帧能解
-            for (base in SAMPLE_PCTS) {
+            for (base in samplePctsFor(media)) {
                 val pct = (base + jitter).coerceAtMost(0.9f)
                 val t = (durationMs * pct).toLong().coerceAtLeast(1_000L)
                 val frame = runCatching {
@@ -657,10 +719,17 @@ private class SmbDataSource(
     private val lock = Any()
     @Volatile private var closed = false
 
+    /** 超过这个时刻就认为"这次取帧已经超时"，后续读直接失败，让 worker 尽快释放。 */
+    private val deadlineMs = System.currentTimeMillis() + 8_000L   // 与 NasThumbnails.RENDER_TIMEOUT_MS 一致
+
+    private fun timedOut(): Boolean = System.currentTimeMillis() > deadlineMs
+
     override fun getSize(): Long = total
 
     override fun readAt(position: Long, out: ByteArray, offset: Int, size: Int): Int {
-        if (closed) return -1
+        if (closed) throw java.io.IOException("thumbnail source closed")
+        // 必须抛异常：返回 -1 会被 MediaMetadataRetriever 当成"再试一次"，它会在 native 里空转
+        if (timedOut()) throw java.io.IOException("thumbnail deadline exceeded")
         if (total in 0 until position) return -1
         synchronized(lock) {
             if (closed) return -1
@@ -677,6 +746,7 @@ private class SmbDataSource(
     }
 
     private fun fill(position: Long): Boolean {
+        if (timedOut()) return false
         return try {
             file.seek(position)
             var read = 0

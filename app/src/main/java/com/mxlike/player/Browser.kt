@@ -281,8 +281,11 @@ fun listSmbDirectory(
     includeHidden: Boolean = false,
 ): List<Entry> {
     val base = if (dirUrl.endsWith("/")) dirUrl else "$dirUrl/"
+    // 计时：分辨"目录查询本身慢"还是"逐项取属性是 N+1"
+    val t0 = System.currentTimeMillis()
     val children = SmbFile(base, cifs).listFiles()
-    return children
+    val t1 = System.currentTimeMillis()
+    val entries = children
         .filter { includeHidden || !isHiddenEntry(it.name) }
         .map { file ->
             val name = file.name.trimEnd('/')
@@ -297,6 +300,12 @@ fun listSmbDirectory(
             )
         }
         .sortedWith(compareByDescending<Entry> { it.isDir }.thenBy { it.name.lowercase() })
+    val t2 = System.currentTimeMillis()
+    Diagnostics.log(
+        "Smb",
+        "列举 " + entries.size + " 项 listFiles=" + (t1 - t0) + "ms attrs=" + (t2 - t1) + "ms",
+    )
+    return entries
 }
 
 /** 用 jcifs-ng 只做目录列举；实际播放仍交给 libVLC 自带的 SMB 模块。 */
