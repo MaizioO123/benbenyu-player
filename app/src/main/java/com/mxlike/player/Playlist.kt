@@ -25,7 +25,7 @@ object Playlist {
     fun seriesOf(current: Entry, all: List<Entry>): List<Entry> {
         if (current.isDir || all.size < 2) return emptyList()
         val key = seriesKey(current.name) ?: return emptyList()
-        val same = all.filter { !it.isDir && seriesKey(it.name) == key }
+        val same = all.filter { !it.isDir && isVideoName(it.name) && seriesKey(it.name) == key }
         if (same.size < 2) return emptyList()
         return same.sortedBy { numberIn(it.name) ?: Int.MAX_VALUE }
     }
@@ -51,7 +51,6 @@ object Playlist {
         return match.groupValues[1].toIntOrNull()
     }
 
-    private val subtitleExts = setOf("srt", "ass", "ssa", "vtt", "sub", "smi")
 
     /**
      * 当前目录下的视频队列（MX 的做法：整目录当一个播放列表，下一集就是下一个文件）。
@@ -59,10 +58,10 @@ object Playlist {
      */
     fun folderQueue(current: Entry, all: List<Entry>): List<Entry> {
         if (current.isDir) return emptyList()
+        // 用视频扩展名白名单，而不是"排除字幕"——之前只排除了 srt/ass 之类，
+        // .torrent / .nfo / .txt 这些都会混进播放列表（用户会看到种子文件还能"下一集"）
         val media = all.filter {
-            !it.isDir &&
-                it.kind == current.kind &&
-                it.name.substringAfterLast('.', "").lowercase(Locale.getDefault()) !in subtitleExts
+            !it.isDir && it.kind == current.kind && isVideoName(it.name)
         }
         if (media.size < 2) return emptyList()
         return media.sortedWith(compareBy({ naturalKey(it.name) }, { it.name.lowercase(Locale.getDefault()) }))
