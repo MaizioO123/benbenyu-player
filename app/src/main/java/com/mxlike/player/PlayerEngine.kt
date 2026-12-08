@@ -1065,7 +1065,8 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         } else {
             emptyList()
         }
-        start(mrl, null)
+        // 用户主动打开：续播时用黑底盖住定位过程（内部重建不盖，避免回前台多黑几秒）
+        start(mrl, null, maskResume = true)
     }
 
     /**
@@ -1100,7 +1101,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         savedPassword = ""
     }
 
-    private fun start(source: String, uri: Uri?) {
+    private fun start(source: String, uri: Uri?, maskResume: Boolean = false) {
         if (released) return
         val tCall = SystemClock.elapsedRealtime()
         ensurePlayerConfig()
@@ -1147,7 +1148,15 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             pendingSubtitles = (pendingSubtitles + stored.externalSubtitles)
                 .distinctBy { decodedFileNameOf(it) }
         }
-        pendingResume = prefs.getLong(key(source), 0L)
+        val primaryKey = positionKey(source, lastOpenUri)
+        val legacyKey = key(source)
+        resumeMaskRequested = maskResume
+        pendingResume = prefs.getLong(primaryKey, 0L).takeIf { it > 0L }
+            ?: prefs.getLong(legacyKey, 0L)
+        Diagnostics.log(
+            "Resume",
+            "读取进度 key=" + primaryKey + " legacy=" + legacyKey + " → " + formatDurationMs(pendingResume),
+        )
         val retryAt = recovery.takeResumeMs()
         if (retryAt >= 0) pendingResume = retryAt
         trackPreferenceApplied = false
@@ -1541,20 +1550,80 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         }
     }
 
-        private fun applyResumeIfNeeded() {
+        /**
+     * 续播定位还没落定。
+     *
+     * 有些容器会忽略 `:start-time`（日志里是「start-time 未生效，补一次 seek」），
+     * libVLC 先从 0 开始播，我们 1 秒后才补 seek —— 用户会看到"先播片头、再跳"。
+     * 这期间用黑底盖住画面，等定位落定（或最多 2 秒）再撤。
+     */
+    var resumeMask by mutableStateOf(false)
+        private set
+
+    private var resumeMaskTask: Runnable? = null
+
+    private fun showResumeMask() {
+        resumeMaskTask?.let { mainHandler.removeCallbacks(it) }
+        resumeMask = true
+        val task = Runnable {
+            resumeMask = false
+            resumeApplied = true
+            pendingResume = 0L
+            Diagnostics.log("Resume", "续播遮罩撤销（超时兜底）")
+        }
+        resumeMaskTask = task
+        mainHandler.postDelayed(task, 2_500)
+    }
+
+    private fun hideResumeMask(reason: String) {
+        resumeMaskTask?.let { mainHandler.removeCallbacks(it) }
+        resumeMaskTask = null
+        if (resumeMask) {
+            resumeMask = false
+            Diagnostics.log("Resume", "续播遮罩撤销（" + reason + "）")
+        }
+    }
+
+    /** 本次 start 是否来自"用户主动打开"（决定续播时要不要盖黑底）。 */
+    private var resumeMaskRequested = false
+
+    private fun applyResumeIfNeeded() {
         if (resumeApplied) return
         val resume = pendingResume
         if (startAtMs > 0) {
-            // 已经用 :start-time 直接打开了；这里只做一次偏差校正，防止某些容器忽略该选项
-            mainHandler.postDelayed({
-                if (released) return@postDelayed
-                val now = currentPosition()
-                if (now > 0 && kotlin.math.abs(now - resume) > 5_000L) {
-                    Diagnostics.log("Resume", "start-time 未生效，补一次 seek：现在 " + formatDurationMs(now))
-                    mediaPlayer.time = resume
+            // 已经用 :start-time 直接打开了；某些容器会忽略该选项，这里做一次校正。
+            // 目标固定成本次的 resume（不要读之后可能变化的 pendingResume），
+            // 遮罩只在"确实落到目标附近"时撤——否则会把片头那一帧露出来。
+            val target = resume
+            if (resumeMaskRequested) showResumeMask()
+            // 每 250ms 看一次，落定就撤遮罩（比按固定时间点猜快，也不会盖住正确画面）；
+            // 600ms 还没定位说明 :start-time 被忽略了，补一次 seek；2.5 秒兜底。
+            val startedAt = SystemClock.elapsedRealtime()
+            var seekSent = false
+            val poll = object : Runnable {
+                override fun run() {
+                    if (released || resumeApplied) return
+                    val now = currentPosition()
+                    val landed = now > 0 && kotlin.math.abs(now - target) <= 2_000L
+                    if (landed) {
+                        hideResumeMask("已落到 " + formatDurationMs(now))
+                        resumeApplied = true
+                        pendingResume = 0L
+                        return
+                    }
+                    val elapsed = SystemClock.elapsedRealtime() - startedAt
+                    if (!seekSent && elapsed >= 600L && now > 0) {
+                        Diagnostics.log("Resume", "start-time 未生效，补一次 seek：现在 " + formatDurationMs(now))
+                        mediaPlayer.time = target
+                        seekSent = true
+                        // 补 seek 之后给它一点时间
+                        mainHandler.postDelayed(this, 250L)
+                        return
+                    }
+                    if (elapsed < 2_500L) mainHandler.postDelayed(this, 250L)
                 }
-                resumeApplied = true
-            }, 1_200)
+            }
+            mainHandler.postDelayed(poll, 250L)
             return
         }
         var attempts = 0
@@ -1567,6 +1636,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
                 if (length > resume) {
                     mediaPlayer.time = resume
                     resumeApplied = true
+                    hideResumeMask("补 seek 完成")
                 } else if (attempts++ < 20) {
                     mainHandler.postDelayed(this, 300)
                 } else {
@@ -2045,7 +2115,14 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         mediaPlayer.rate = clamped
     }
 
-    fun currentPosition(): Long = if (released) 0L else mediaPlayer.time.coerceAtLeast(0L)
+    fun currentPosition(): Long {
+        if (released) return 0L
+        val raw = mediaPlayer.time.coerceAtLeast(0L)
+        // 续播定位还没落定（遮罩还盖着）时，libVLC 的 time 还是 0；
+        // 直接返回续播目标，避免控制条先显示 00:00 再跳到 00:29。
+        if (resumeMask && pendingResume > 0L) return pendingResume
+        return raw
+    }
 
     fun duration(): Long {
         if (released) return 0L
@@ -2180,6 +2257,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         val position = currentPosition()
         if (position <= POSITION_MIN_VALID_MS) return
         val key = key(source)
+        val primaryKey = positionKey(source, lastOpenUri)
         val length = duration()
         // 「看完」的判定不能固定 30 秒：40 秒的短片看到 10 秒就会被当成看完、进度被清掉
         // （短本地片每次从头开始就是这个原因）。改成 3%，夹在 5 秒 ~ 30 秒之间。
@@ -2188,10 +2266,17 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         } else {
             POSITION_NEAR_END_MS
         }
-        if (length > 0 && position > length - nearEnd) {
-            prefs.edit().remove(key).apply()
+        val finished = length > 0 && position > length - nearEnd
+        Diagnostics.log(
+            "Resume",
+            "保存进度 key=" + primaryKey + " pos=" + formatDurationMs(position) +
+                " 总长=" + formatDurationMs(length) + " nearEnd=" + formatDurationMs(nearEnd) +
+                (if (finished) " → 判定看完，清除" else " → 写入"),
+        )
+        if (finished) {
+            prefs.edit().remove(primaryKey).remove(key).apply()
         } else {
-            prefs.edit().putLong(key, position).apply()
+            prefs.edit().putLong(primaryKey, position).putLong(key, position).apply()
         }
     }
 
@@ -2263,6 +2348,29 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         Regex("://[^:/@]*:([^@/]*)@").find(text)?.groupValues?.get(1)?.length ?: 0
 
     private fun key(source: String): String = "pos_" + source.hashCode()
+
+    /**
+     * 进度 key。
+     *
+     * 同一个本地文件可能有两个 URI 形式：媒体库（`content://media/...`）和
+     * SAF「打开文件」（`content://com.android.providers...`）。用 `source.hashCode()`
+     * 当 key 时两者对不上，于是「从本地视频看了一半、下次从打开文件进去」就会从头播。
+     *
+     * 这里对 content:// 统一用「显示名 + 大小」当身份，其它（smb/file）仍用 source。
+     */
+    private fun positionKey(source: String, uri: Uri?): String {
+        val target = uri ?: runCatching { Uri.parse(source) }.getOrNull()
+        if (target != null && target.scheme == "content") {
+            val name = runCatching { displayNameOf(source, target) }.getOrNull()
+            val size = runCatching {
+                appContext.contentResolver.query(
+                    target, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null,
+                )?.use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L }
+            }.getOrNull() ?: -1L
+            if (!name.isNullOrBlank() && size > 0) return "pos_c_" + (name + ":" + size).hashCode()
+        }
+        return key(source)
+    }
 
     private companion object {
         const val KEY_SERVER = "last_server"

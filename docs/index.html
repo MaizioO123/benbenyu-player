@@ -64,7 +64,7 @@
 <body>
 <header>
   <h1>笨笨鱼player</h1>
-  <div class="ver">v0.9.54-beta4</div>
+  <div class="ver">v0.9.54-beta5</div>
   <p class="sub">自托管 Android 视频播放器 · libVLC 3.6.2 + Jetpack Compose · 平板优先</p>
   <div class="badges">
     <span class="badge">本地 / SAF / NAS(SMB)</span>
@@ -82,12 +82,12 @@
 <main>
   <h2>截图</h2>
   <div class="shots">
-    <div class="shot"><img src="images/home.jpg?v=0.9.54-beta4" alt="NAS 目录列表"><span>NAS 目录：文件夹自动取帧当封面</span></div>
-    <div class="shot"><img src="images/player.jpg?v=0.9.54-beta4" alt="播放页"><span>播放页：外挂字幕 + 手势控制条</span></div>
-    <div class="shot"><img src="images/subtitles.jpg?v=0.9.54-beta4" alt="字幕菜单"><span>字幕菜单：同目录字幕、轨道切换、时间轴微调</span></div>
-    <div class="shot"><img src="images/settings.jpg?v=0.9.54-beta4" alt="设置"><span>设置：按分类分区，不再一条长列表</span></div>
-    <div class="shot"><img src="images/settings-play.jpg?v=0.9.54-beta4" alt="播放设置"><span>播放设置：控制条、循环、后台、画中画</span></div>
-    <div class="shot"><img src="images/network.jpg?v=0.9.54-beta4" alt="网络播放"><span>网络播放：只填地址，不做目录浏览</span></div>
+    <div class="shot"><img src="images/home.jpg?v=0.9.54-beta5" alt="NAS 目录列表"><span>NAS 目录：文件夹自动取帧当封面</span></div>
+    <div class="shot"><img src="images/player.jpg?v=0.9.54-beta5" alt="播放页"><span>播放页：外挂字幕 + 手势控制条</span></div>
+    <div class="shot"><img src="images/subtitles.jpg?v=0.9.54-beta5" alt="字幕菜单"><span>字幕菜单：同目录字幕、轨道切换、时间轴微调</span></div>
+    <div class="shot"><img src="images/settings.jpg?v=0.9.54-beta5" alt="设置"><span>设置：按分类分区，不再一条长列表</span></div>
+    <div class="shot"><img src="images/settings-play.jpg?v=0.9.54-beta5" alt="播放设置"><span>播放设置：控制条、循环、后台、画中画</span></div>
+    <div class="shot"><img src="images/network.jpg?v=0.9.54-beta5" alt="网络播放"><span>网络播放：只填地址，不做目录浏览</span></div>
   </div>
 
   <h2>它能干什么</h2>
@@ -105,7 +105,7 @@
   <h2>最近的更新</h2>
   <table>
     <tr><th>版本</th><th>内容</th></tr>
-  <tr><td class="v">0.9.54-beta4</td><td>测试版：封面生成修正——超时真正中断（8 秒 deadline）、NAS 采样 5→2 点、文件夹封面复用视频缓存；平均取帧 17.6s → 4.3s</td></tr>  <tr><td class="v">0.9.54-beta3</td><td>测试版：修 NAS 连不上要等好几分钟才报错（统一 SMB 超时：建连 5 秒 / 响应 8 秒）</td></tr>  <tr><td class="v">0.9.54-beta2</td><td>测试版：NAS 封面窗口化生成 + 滚动中暂停（省电、不抢带宽），缓存 200MB，取帧超时 8 秒</td></tr>  <tr><td class="v">0.9.54-beta1</td><td>测试版：抽出 SmbSession（凭据/MRL/读字幕文件），行为不变；补验 A-B 循环三态</td></tr>  <tr><td class="v">0.9.53</td><td>修「切后台回来、画面刚出来就拖进度条会跳回后台前位置」：回前台重建改按跳转目标定位；不会每次跳转都重建</td></tr>  <tr><td class="v">0.9.52</td><td>工具链升级（Gradle 9.9.3 / AGP 9.5.3 / Kotlin 2.5 / Compose BOM 2026.06 / targetSdk 36）；修复「音轨」菜单误显示字幕文件；edge-to-edge 适配</td></tr>
+  <tr><td class="v">0.9.54-beta5</td><td>测试版：续播不再先播片头（黑底遮住定位过程，落定即撤），进度 key 归一、时间标签修正</td></tr>  <tr><td class="v">0.9.54-beta4</td><td>测试版：封面生成修正——超时真正中断（8 秒 deadline）、NAS 采样 5→2 点、文件夹封面复用视频缓存；平均取帧 17.6s → 4.3s</td></tr>  <tr><td class="v">0.9.54-beta3</td><td>测试版：修 NAS 连不上要等好几分钟才报错（统一 SMB 超时：建连 5 秒 / 响应 8 秒）</td></tr>  <tr><td class="v">0.9.54-beta2</td><td>测试版：NAS 封面窗口化生成 + 滚动中暂停（省电、不抢带宽），缓存 200MB，取帧超时 8 秒</td></tr>  <tr><td class="v">0.9.54-beta1</td><td>测试版：抽出 SmbSession（凭据/MRL/读字幕文件），行为不变；补验 A-B 循环三态</td></tr>  <tr><td class="v">0.9.53</td><td>修「切后台回来、画面刚出来就拖进度条会跳回后台前位置」：回前台重建改按跳转目标定位；不会每次跳转都重建</td></tr>  <tr><td class="v">0.9.52</td><td>工具链升级（Gradle 9.9.3 / AGP 9.5.3 / Kotlin 2.5 / Compose BOM 2026.06 / targetSdk 36）；修复「音轨」菜单误显示字幕文件；edge-to-edge 适配</td></tr>
   <tr><td class="v">0.9.52-beta1</td><td>测试版：工具链升级（Gradle 9.9.3 / AGP 9.5.3 / Kotlin 2.5 / Compose BOM 2026.06 / targetSdk 36），修 edge-to-edge 后内容压状态栏</td></tr>
   <tr><td class="v">0.9.51</td><td>修复 AVI 拖动后画面不动（改用 ffmpeg 解复用器 + 软解）、NAS 视频封面不再写死负缓存；SMB 凭据不再进 MRL；R8 后安装包 23.7 MB</td></tr>
   <tr><td class="v">0.9.50-beta1</td><td>测试版：开启 R8，安装包 -28%（arm64 33→23.6 MB）；关键界面状态支持进程回收后恢复。抽取重构挪到 beta2</td></tr>

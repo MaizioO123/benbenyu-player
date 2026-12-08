@@ -396,6 +396,12 @@ fun PlayerScreen(
                 .onSizeChanged { engine.onSurfaceResized() },
         )
 
+        // 续播定位还没落定时盖住画面：有些容器忽略 :start-time，会先播片头再补 seek，
+        // 用户看到的就是"开头闪一下"。盖 0.2~2 秒比看到片头好。
+        if (engine.resumeMask) {
+            Box(modifier = Modifier.fillMaxSize().background(Color.Black))
+        }
+
         if (hasMedia) {
             Box(
                 modifier = Modifier
