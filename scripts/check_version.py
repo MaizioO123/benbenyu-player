@@ -8,6 +8,7 @@
   3. README.en.md 里 `Current version: **vX.Y.Z**` == APP_VERSION
   4. docs/index.html 里 `<div class="ver">vX.Y.Z</div>` == APP_VERSION
   5. 所有 `?v=` 缓存串 == APP_VERSION（截图缓存不刷新就是这里漏了）
+  6. 官网「更新记录」表格首行 == APP_VERSION（漏写线上就还显示旧版本）
 
 任何一条不满足就以非零码退出，CI 会红。
 """
@@ -69,6 +70,18 @@ def main():
         stale = sorted({v for v in re.findall(r"\?v=([0-9A-Za-z.\-]+)", text) if v != version})
         if stale:
             problems.append("%s 里有别的 ?v=：%s" % (rel, ", ".join(stale)))
+
+    # 6. 官网「更新记录」表格必须有当前版本那一行，且排在第一行（新的在最上面）。
+    #    之前漏过：bump.py 会自动改徽章/下载链接/?v=，但表格行是手写的，漏了线上就还显示 beta。
+    html = read("docs/index.html")
+    rows = re.findall(r'<td class="v">([0-9A-Za-z.\-]+)</td>', html)
+    if not rows:
+        problems.append("官网更新记录表格里找不到任何版本行")
+    else:
+        if rows[0] != version:
+            problems.append("官网更新记录第一行是 %s，应为 %s（新的要在最上面）" % (rows[0], version))
+        if version not in rows:
+            problems.append("官网更新记录表格里没有 %s 这一行（发布时漏写了）" % version)
 
     # versionCode 必须单调递增，且 gradle.properties 与 releases.txt 的最后一行一致
     rel_path = os.path.join(ROOT, "releases.txt")
