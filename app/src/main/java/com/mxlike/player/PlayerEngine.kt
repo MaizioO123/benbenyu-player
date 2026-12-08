@@ -241,6 +241,35 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
     private val durationKeeper = DurationKeeper()
 
 
+    /**
+     * 新媒体是否已经真的开始（收到 Playing）。
+     *
+     * 切换媒体时 `currentSource` 会先变成新片，但 libVLC 里还是旧片的 position/duration；
+     * 这段时间里如果被音频焦点打断（`pauseBySystem()`）或别的路径调 `savePosition()`，
+     * 就会把**旧片的位置写进新片的 key**（也会反向污染）。所以没就绪前不存。
+     */
+    /**
+     * **libVLC 里实际加载的源**（不是"用户刚点的那个"）。
+     *
+     * 切换媒体时 `currentSource` 会先变成新片，但播放器里还是旧片；这段时间里
+     * 被音频焦点打断（`pauseBySystem()`）等路径调 `savePosition()`，就会把旧片的位置
+     * 写进新片的 key（也会反向污染）。所以存进度一律以这个字段为准，它在
+     * `mediaPlayer.media = ...` 之后才更新。
+     */
+    private var playerSource: String? = null
+
+    /** 与 playerSource 配对的 URI（content:// 的进度 key 要用它的显示名+大小）。 */
+    private var playerOpenUri: Uri? = null
+
+    /**
+     * 切换媒体的保护窗口（毫秒时间戳）。
+     *
+     * 只要在窗口内就拒绝保存进度：此时播放器里可能还是旧片的 position/length，
+     * 而 currentSource/playerSource 已经指向新片——写进去就是"把 A 的进度记到 B 上"，
+     * 回头还会反向污染 A（用户看到的就是 A→B→A 之后 A 从头播）。
+     */
+    private var noSaveUntilMs = 0L
+
     /** 最后已知的播放位置（heartbeat / seek 更新），用于从 Ended 状态恢复。 */
     private var lastKnownPosMs = 0L
 
@@ -1108,6 +1137,8 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         ensurePlayerConfig()
         savePosition()
         persistVideoState()
+        // 从这一刻起 0.8 秒内禁止保存：期间播放器里可能还是旧片的数据
+        noSaveUntilMs = SystemClock.elapsedRealtime() + 800L
         val tStop = SystemClock.elapsedRealtime()
         mediaPlayer.stop()
         val stopCost = SystemClock.elapsedRealtime() - tStop
@@ -1149,7 +1180,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             pendingSubtitles = (pendingSubtitles + stored.externalSubtitles)
                 .distinctBy { decodedFileNameOf(it) }
         }
-        val primaryKey = positionKey(source, lastOpenUri)
+        val primaryKey = positionKey(source, uri)
         val legacyKey = key(source)
         resumeMaskRequested = maskResume
         pendingResume = prefs.getLong(primaryKey, 0L).takeIf { it > 0L }
@@ -1194,6 +1225,8 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         )
         val media = buildMedia(source, uri)
         mediaPlayer.media = media
+        playerSource = source
+        playerOpenUri = lastOpenUri
         media.release()
 
         // 注意：不要在这里挂外挂字幕——libVLC 在 play 之前 addSlave 会返回 true 但不生效，
@@ -1427,6 +1460,8 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         mediaPlayer.stop()
         val media = buildMedia(source, null)
         mediaPlayer.media = media
+        playerSource = source
+        playerOpenUri = lastOpenUri
         media.release()
         applyAspect()
         applyAudioDelay()
@@ -2254,11 +2289,17 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
 
     fun savePosition() {
         if (released) return
-        val source = currentSource ?: return
+        if (SystemClock.elapsedRealtime() < noSaveUntilMs) {
+            Diagnostics.log("Resume", "跳过保存：媒体切换保护窗口内")
+            return
+        }
+        // 用"播放器里实际加载的源"，而不是用户刚点的那个
+        val source = playerSource ?: return
         val position = currentPosition()
         if (position <= POSITION_MIN_VALID_MS) return
         val key = key(source)
-        val primaryKey = positionKey(source, lastOpenUri)
+        val primaryKey = positionKey(source, playerOpenUri)
+        Diagnostics.log("Resume", "保存候选 source=" + source.takeLast(20) + " pos=" + formatDurationMs(currentPosition()) + " 总长=" + formatDurationMs(duration()))
         val length = duration()
         // 「看完」的判定不能固定 30 秒：40 秒的短片看到 10 秒就会被当成看完、进度被清掉
         // （短本地片每次从头开始就是这个原因）。改成 3%，夹在 5 秒 ~ 30 秒之间。
