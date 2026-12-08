@@ -14,4 +14,5 @@ app/build
 # 签名材料不进仓库
 /keystore.properties
 /keystore/
-
+__pycache__/
+*.pyc
