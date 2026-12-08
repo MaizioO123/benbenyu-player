@@ -116,7 +116,10 @@ def refresh_site_changelog():
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gen_site_changelog.py")
     if not os.path.exists(script):
         return
-    result = subprocess.run([sys.executable, script], capture_output=True, text=True)
+    result = subprocess.run(
+        [sys.executable, script], capture_output=True, text=True,
+        encoding="utf-8", errors="replace",
+    )
     if result.returncode == 0:
         print("  " + (result.stdout or "").strip())
     else:
