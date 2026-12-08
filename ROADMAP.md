@@ -69,6 +69,13 @@ AGP 9 / Kotlin 2.2 / Gradle 9 / targetSdk 36 放在一次升级里做。
 - 中间方案（真要动时先走这条）：保留 `PlaybackService` 与通知布局，只把
   `MediaSessionCompat` 换成 Media3 的 `MediaSession`，风险小一半
 
+**旁证（2026-12-08 拆 MX Player Pro 1.93.4 APK 得到）**：MX 也没有上 Media3。
+`classes.dex` 里 `androidx/media3*` 命中 **0** 次，用的是老包名
+`com.google.android.exoplayer2`（103 处）+ `MediaSessionCompat`（24 处）+ `androidx.media`（20 处）；
+播放主体是自研 native 内核（`libmxvp.so` / `libffmpeg.mx.so` / `libmxass.so` / `libsmb2.so`）。
+也就是说「成熟播放器必须迁 Media3」不成立——我们和 MX 是同一路线（自带内核 + MediaSessionCompat），
+差距在内核深度（MX 有自己的解码/渲染管线），不在会话层。
+
 ### 7. 其它工程化
 
 协程化（`Dispatchers.IO.limitedParallelism`）、DI（Hilt/Koin）、关键 UI 状态 `rememberSaveable`。
