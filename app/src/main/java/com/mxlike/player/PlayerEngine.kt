@@ -122,8 +122,11 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
      * 「选同目录字幕」靠它去列目录，非 NAS 播放时为 null。
      */
     private var currentSmbPath: String? = null
-    private var smbUser: String = ""
-    private var smbPassword: String = ""
+    /** NAS 会话（凭据 / MRL / 读文件），从本类抽出去见 SmbSession。 */
+    private val smb = SmbSession()
+
+    private val smbUser: String get() = smb.user
+    private val smbPassword: String get() = smb.password
 
     /** 直接交给 libVLC 的协议（不做 SMB 那套凭据拼接 / 路径编码）。 */
     private val URL_SCHEMES = setOf(
@@ -182,7 +185,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
 
     /** 挂上一条 NAS 字幕（内部补凭据并编码，和自动挂载走同一条路）。 */
     fun addSmbSubtitle(path: String): Boolean {
-        val mrl = encodePath(buildSmbMrl(path, smbUser, smbPassword))
+        val mrl = smb.subtitleMrl(path)
         return addExternalSubtitle(Uri.parse(mrl))
     }
 
@@ -460,10 +463,10 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
 
                 // 兜底：SMB 凭据走媒体选项不生效（认证失败）时，用一次凭据塞回 URL 的老路重试
                 val srcNow = currentSource
-                if (!smbCredentialsInUrlFallback && smbUser.isNotEmpty() &&
+                if (!smb.urlFallback && smb.user.isNotEmpty() &&
                     srcNow != null && srcNow.startsWith("smb://", ignoreCase = true)
                 ) {
-                    smbCredentialsInUrlFallback = true
+                    smb.enableUrlFallback()
                     recovery.requestResumeAt(currentPosition())
                     notice = "SMB 认证方式回退为兼容模式，正在重试"
                     Diagnostics.log("Smb", "认证兜底：凭据改回 URL 重试")
@@ -1026,16 +1029,14 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         }
         // 记下原始路径与凭据：字幕菜单的「选同目录字幕」要用它们去列目录 / 补凭据
         currentSmbPath = if (isSmb) trimmed else null
-        smbUser = user.trim()
-        smbPassword = password
+        smb.setCredentials(user, password)
         // 凭据统一塞进 URL 的 authority 段：libVLC 的 HTTP 访问会把 userinfo 转成
         // Authorization 头（实测 :http-user / :http-pwd 那两个媒体选项不生效）。
         // SMB 还要额外做一次路径编码（给 VLC 的 MRL 用），其它协议**不能**再编码，
         // 否则地址里的 %20 会变成 %2520。
         val mrl = if (isSmb) {
-            // 凭据不进 MRL（避免出现在任何日志/诊断里），改用 :smb-user/:smb-pwd
-            if (smbCredentialsInUrlFallback) encodePath(buildSmbMrl(trimmed, user.trim(), password))
-            else encodePath(buildSmbMrl(trimmed, "", ""))
+            // 凭据默认不进 MRL（避免出现在任何日志/诊断里），改用 :smb-user/:smb-pwd
+            smb.playbackMrl(trimmed)
         } else {
             withCredentials(trimmed, user.trim(), password)
         }
@@ -1060,7 +1061,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             }
         }
         autoMatchedSubtitles = if (isSmb) {
-            subtitles.map { path -> encodePath(buildSmbMrl(path, user.trim(), password)) }
+            subtitles.map { path -> smb.subtitleMrl(path) }
         } else {
             emptyList()
         }
@@ -1327,7 +1328,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             "content" -> runCatching {
                 appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             }.getOrNull()
-            "smb" -> readSmbBytes(uriString)
+            "smb" -> smb.readBytes(uriString)
             "file" -> runCatching { File(uri.path ?: return null).readBytes() }.getOrNull()
             null -> runCatching { File(uriString).readBytes() }.getOrNull()
             else -> return uriString      // http 之类原样交给 libVLC
@@ -1345,31 +1346,6 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         return android.net.Uri.fromFile(out).toString()
     }
 
-    /** 用当前 NAS 凭据读一个 smb:// 文件（字幕都很小，整块读）。 */
-    private fun readSmbBytes(mrl: String): ByteArray? = runCatching {
-        val rest = mrl.substringAfter("smb://", "")
-        val slash = rest.indexOf('/')
-        if (slash <= 0) return null
-        val authority = rest.substring(0, slash)
-        val at = authority.lastIndexOf('@')
-        val user = if (at >= 0) Uri.decode(authority.substring(0, at).substringBefore(':')) else ""
-        val pass = if (at >= 0) Uri.decode(authority.substring(0, at).substringAfter(':', "")) else ""
-        // MRL 里的路径是百分号编码的（给 VLC 用），jcifs 不认编码，要逐段解回来
-        val rawPath = rest.substring(slash).split('/')
-            .joinToString("/") { seg -> if (seg.isEmpty()) seg else Uri.decode(seg) }
-        val url = "smb://" + authority.substring(at + 1) + rawPath
-        val base = jcifs.context.BaseContext(jcifs.config.PropertyConfiguration(java.util.Properties()))
-        val cifs = if (user.isBlank()) base
-        else base.withCredentials(jcifs.smb.NtlmPasswordAuthenticator("", user, pass))
-        jcifs.smb.SmbFile(url, cifs).openInputStream().use { it.readBytes() }
-    }.onFailure {
-        Diagnostics.log("Sub", "读 SMB 字幕失败：" + (it.message ?: it.javaClass.simpleName))
-    }.getOrNull()
-
-    private fun closeOpenFd() {
-        runCatching { openFd?.close() }
-        openFd = null
-    }
 
     /**
      * 记住 NAS 地址——**只记用户在登录页填的那个地址**。
@@ -1383,6 +1359,11 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         if (trimmed.isEmpty()) return
         lastServer = trimmed
         prefs.edit().putString(KEY_SERVER, trimmed).apply()
+    }
+
+    private fun closeOpenFd() {
+        runCatching { openFd?.close() }
+        openFd = null
     }
 
     private fun buildMedia(source: String, uri: Uri?): Media {
@@ -1415,12 +1396,9 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         if (source.startsWith("smb://", ignoreCase = true)) {
             // SMB 单独一份缓存：seek 后要重新填充的量，直接决定"跳转完多久出画面"
             media.addOption(":smb-caching=${settings.smbCachingMs.value}")
-            // 凭据走媒体选项（libVLC 3.6 支持 smb-user/smb-pwd）；兜底见 smbCredentialsInUrlFallback
-            if (smbUser.isNotEmpty() && !smbCredentialsInUrlFallback) {
-                media.addOption(":smb-user=" + smbUser)
-                media.addOption(":smb-pwd=" + smbPassword)
-                Diagnostics.log("Smb", "凭据走媒体选项 user=" + smbUser + " pwdLen=" + smbPassword.length)
-            }
+            // 凭据走媒体选项（libVLC 3.6 支持 smb-user/smb-pwd）；兜底见 SmbSession.urlFallback
+            smb.applyMediaOptions(media)
+            smb.credentialLog()?.let { Diagnostics.log("Smb", "凭据走媒体选项 " + it) }
         }
         if (startAtMs > 0) {
             // 打开即定位：避免"先出 0 秒的画面再跳到目标位置"的可见跳转
@@ -1602,11 +1580,6 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
     // 地址拼装/编码的实现在 SmbUrl（纯逻辑，有单测覆盖历史 bug）
     private fun withCredentials(input: String, user: String, password: String): String =
         SmbUrl.withCredentials(input, user, password)
-
-    private fun buildSmbMrl(input: String, user: String, password: String): String =
-        SmbUrl.buildSmbMrl(input, user, password)
-
-    private fun encodePath(url: String): String = SmbUrl.encodePath(url)
 
     // ---------- 画面比例 ----------
 
