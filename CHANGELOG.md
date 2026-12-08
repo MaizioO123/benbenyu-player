@@ -33,6 +33,26 @@
 
 ## [Unreleased]
 
+## [0.9.57-beta1] - 2026-12-08
+
+> 测试版（prerelease）。排查「Anna 2019 的 TrueHD 7.1 Atmos 声道没声音」。
+
+### 新增（排障用）
+- **设置 → 音频 → 音频输出模块**：自动 / AudioTrack / OpenSL ES
+  - 7.1（8 声道）音轨在个别设备上默认模块可能没有声音，可以强制换模块再播一次
+- **设置 → 诊断与关于 → VLC 详细日志（排障用）**（默认关闭）
+  - 打开后 libVLC 加 `--verbose=2`，播放开始 3 秒时把 logcat 里 VLC 的行抓进诊断日志
+  - 「分享诊断日志」会带上这段，能看到音频输出模块、通道转换、解码器选择
+  - Android 版 libVLC 不带 FILE logger，所以 `--logfile` 不生效，改用应用内抓 logcat
+
+### 已知问题（待定位）
+- `Anna.2019.2160p.UHD.BluRay.x265-AAAUHD`：`#1` TrueHD 7.1 Atmos 无声，`#2` AC3 5.1 正常
+- 同库 TrueHD **5.1** 的片（Ghost in the Shell、Watchmen）有声，说明不是「TrueHD 都不行」
+- MX Player 选这条 `#1` 同样提示「格式不支持」
+- 模拟器上这条能解码并下混成 `s16l 48kHz Stereo`（日志可见），所以更像设备侧音频输出问题
+
+---
+
 ## [0.9.56] - 2026-12-08
 
 > 修 0.9.55 没修干净的问题：同一部片重新打开后仍从 0 播，退出时还把进度覆盖成几秒。

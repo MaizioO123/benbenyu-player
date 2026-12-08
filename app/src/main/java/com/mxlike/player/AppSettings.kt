@@ -126,6 +126,21 @@ class AppSettings(context: Context) {
     /** 音频直通（S/PDIF / IEC61937）：把 DTS/AC3 原样送给 HDMI/功放。默认关。 */
     val audioPassthrough = BoolSetting(prefs, "audio_passthrough", false)
 
+    /**
+     * VLC 详细日志（排障用，默认关）。
+     *
+     * 打开后 libVLC 会把音频输出模块、解码器选择、通道转换等细节写进 files/vlc.log，
+     * 「分享诊断日志」会带上它。含文件路径，不要长期开着。
+     */
+    val vlcVerbose = BoolSetting(prefs, "vlc_verbose", false)
+
+    /**
+     * 音频输出模块：auto / audiotrack / opensles。
+     *
+     * 7.1（8 声道）音轨在个别设备上默认模块会没有声音，可强制换成另一个模块排查。
+     */
+    val audioOutputModule = StringSetting(prefs, "audio_output_module", "auto")
+
     /** 音画同步补偿（毫秒）。负值 = 音频提前，用于抵消蓝牙耳机延迟。 */
     val audioDelayMs = IntSetting(prefs, "audio_delay_ms", 0)
 

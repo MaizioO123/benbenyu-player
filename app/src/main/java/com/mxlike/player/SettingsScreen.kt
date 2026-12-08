@@ -480,6 +480,28 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
             }
             if (section == SettingsSection.AUDIO) {
             item {
+                ChoiceRow(
+                    title = "音频输出模块",
+                    options = listOf("auto", "audiotrack", "opensles"),
+                    selected = settings.audioOutputModule.value,
+                    label = {
+                        when (it) {
+                            "audiotrack" -> "AudioTrack"
+                            "opensles" -> "OpenSL ES"
+                            else -> "自动"
+                        }
+                    },
+                    onSelect = { settings.audioOutputModule.set(it) },
+                )
+                Text(
+                    "默认「自动」。个别设备上 7.1（8 声道）音轨会没声音，" +
+                        "可以换成 AudioTrack 或 OpenSL ES 再播一次试试；改完重新打开视频生效",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
+                )
+            }
+            item {
                 SwitchRow(
                     title = "音频直通（S/PDIF）",
                     subtitle = "接 HDMI/功放时把 DTS/AC3 原样输出，音质更完整；耳机/蓝牙下请关闭。重新播放后生效",
@@ -679,6 +701,15 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+            item {
+                SwitchRow(
+                    title = "VLC 详细日志（排障用）",
+                    subtitle = "记录音频输出模块、解码器选择等细节，写进应用私有目录；" +
+                        "下次打开视频时生效。排查无声/无画面时打开，平时建议关掉",
+                    checked = settings.vlcVerbose.value,
+                    onChange = { settings.vlcVerbose.set(it) },
+                )
             }
             item {
                 Text(

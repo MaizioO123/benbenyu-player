@@ -256,6 +256,9 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
      * 写进新片的 key（也会反向污染）。所以存进度一律以这个字段为准，它在
      * `mediaPlayer.media = ...` 之后才更新。
      */
+    /** 「VLC 详细日志」开关下，每次播放只抓一次 logcat，避免刷屏。 */
+    private var logcatCaptured = false
+
     private var playerSource: String? = null
 
     /** 与 playerSource 配对的 URI（content:// 的进度 key 要用它的显示名+大小）。 */
@@ -420,6 +423,11 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         if (settings.audioPassthrough.value) {
             options.add("--spdif")
         }
+        // 音频输出模块：默认自动；个别设备上 8 声道音轨会没声音，可强制换模块
+        when (settings.audioOutputModule.value) {
+            "audiotrack" -> options.add("--aout=audiotrack")
+            "opensles" -> options.add("--aout=opensles")
+        }
         // 字幕样式（作用于文本字幕；ASS/SSA 自带样式会覆盖这些设置）
         options.add("--freetype-rel-fontsize=${settings.subtitleSize.value}")
         options.add("--freetype-color=${settings.subtitleColor.value}")
@@ -435,9 +443,12 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         if (settings.fastSeek.value) {
             options.add("--input-fast-seek")
         }
-        // libVLC 的详细日志会把带凭据的 MRL 原样打出来（含明文密码），诊断包里不开；
-        // 真需要时只在调试构建里开（BuildConfig.DEBUG）。
-        if (BuildConfig.DEBUG) {
+        // libVLC 的详细日志会把带凭据的 MRL 原样打出来（含明文密码），平时不开：
+        // 调试构建必开；正式版只有用户手动打开「VLC 详细日志」才开，写到应用私有目录，
+        // 导出的诊断日志会带脱敏后的内容（Diagnostics 已有出口闸门）。
+        // 注意：Android 版 libVLC 不带 FILE logger，--logfile 不生效；
+        // 详细日志靠 Diagnostics.captureLogcat() 在播放开始时把 logcat 里 VLC 的行抓下来。
+        if (BuildConfig.DEBUG || settings.vlcVerbose.value) {
             options.add("--verbose=2")
         }
         return LibVLC(appContext, options)
@@ -454,6 +465,11 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             MediaPlayer.Event.Playing -> {
                 // 播放真正开始了才挂外挂字幕：之前 addSlave 会被 libVLC 忽略
                 runCatching { applyPendingSubtitles() }
+                // 排障开关打开时，抓一次 logcat 里的 libVLC 日志（音频输出模块/解码器选择）
+                if (settings.vlcVerbose.value && !logcatCaptured) {
+                    logcatCaptured = true
+                    mainHandler.postDelayed({ runCatching { Diagnostics.captureLogcat("vlc") } }, 3_000)
+                }
                 Diagnostics.log(
                     "Event",
                     "Playing pos=" + runCatching { mediaPlayer.time }.getOrDefault(-1L) +
@@ -537,6 +553,8 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         append(settings.subtitleOutline.value).append('|')
         append(settings.fastSeek.value).append('|')
         append(settings.hdrCompat.value).append('|')
+        append(settings.vlcVerbose.value).append('|')
+        append(settings.audioOutputModule.value).append('|')
         append(forceSoftDecode)
     }
 
@@ -1139,6 +1157,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         persistVideoState()
         // 从这一刻起 0.8 秒内禁止保存：期间播放器里可能还是旧片的数据
         noSaveUntilMs = SystemClock.elapsedRealtime() + 800L
+        logcatCaptured = false
         val tStop = SystemClock.elapsedRealtime()
         mediaPlayer.stop()
         val stopCost = SystemClock.elapsedRealtime() - tStop
