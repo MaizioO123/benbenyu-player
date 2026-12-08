@@ -428,6 +428,15 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             "audiotrack" -> options.add("--aout=audiotrack")
             "opensles" -> options.add("--aout=opensles")
         }
+        // 直通（IEC61937）能不能成，取决于输出模块是否支持协商；
+        // 两个开关同时打开又没声音时，用户很难判断是哪个的问题——先记一条线索。
+        if (settings.audioPassthrough.value && settings.audioOutputModule.value != "auto") {
+            Diagnostics.log(
+                "Audio",
+                "直通与自定义输出模块同时启用（模块=" + settings.audioOutputModule.value +
+                    "）：若无声请先把「音频输出模块」改回「自动」再试",
+            )
+        }
         // 字幕样式（作用于文本字幕；ASS/SSA 自带样式会覆盖这些设置）
         options.add("--freetype-rel-fontsize=${settings.subtitleSize.value}")
         options.add("--freetype-color=${settings.subtitleColor.value}")

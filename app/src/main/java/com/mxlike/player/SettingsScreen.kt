@@ -495,7 +495,8 @@ fun SettingsScreen(settings: AppSettings, recent: RecentStore, onBack: () -> Uni
                 )
                 Text(
                     "默认「自动」。个别设备上 7.1（8 声道）音轨会没声音，" +
-                        "可以换成 AudioTrack 或 OpenSL ES 再播一次试试；改完重新打开视频生效",
+                        "可以换成 AudioTrack 或 OpenSL ES 再播一次试试；改完重新打开视频生效。" +
+                        "开「音频直通」时建议保持自动——直通要输出模块支持才能协商成功",
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
