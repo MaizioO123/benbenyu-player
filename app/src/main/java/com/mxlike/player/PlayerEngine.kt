@@ -1000,7 +1000,8 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         Diagnostics.log("Open", "openUri " + displayNameOf(uri.toString(), uri) + " subs=" + subtitles.size)
         // 同名自动匹配的排前面，历史手动加载的排后面，start() 里会与记住的列表合并
         autoMatchedSubtitles = subtitles
-        start(uri.toString(), uri)
+        // 用户主动打开本地/SAF 文件：续播时同样要遮罩（之前漏了这条，只有网络播放传了）
+        start(uri.toString(), uri, maskResume = true)
     }
 
     /**
