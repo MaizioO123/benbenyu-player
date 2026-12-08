@@ -49,7 +49,7 @@
 ### 验证
 - 单测 **85 个**（79 + 6）全过，lint 通过
 - 模拟器（NAS）：列举 21 个目录、播放、字幕自动挂载两条
-  - 日志：`Smb: 凭据走媒体选项 user=dafeiyu pwdLen=11`、MRL 里没有凭据、`挂字幕[0] ok=true`、`挂字幕[1] ok=true`
+  - 日志：`Smb: 凭据走媒体选项 user=*** pwdLen=11`、MRL 里没有凭据、`挂字幕[0] ok=true`、`挂字幕[1] ok=true`
 
 ---
 
