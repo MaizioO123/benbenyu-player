@@ -39,7 +39,7 @@ import kotlinx.coroutines.selects.select
 object NasThumbnails {
 
     private const val DIR_NAME = "thumbs"
-    private const val MAX_DISK_BYTES = 100L * 1024 * 1024
+    private const val MAX_DISK_BYTES = 200L * 1024 * 1024
     private const val TTL_MS = 90L * 24 * 3600 * 1000
     private const val NEGATIVE_TTL_MS = 24L * 3600 * 1000
     private const val THUMB_W = 480
@@ -53,7 +53,7 @@ object NasThumbnails {
 
     /** 亮度标准差到 32 就算「有内容的画面」，不用再试下一个点。 */
     private const val GOOD_SCORE = 32
-    private const val RENDER_TIMEOUT_MS = 40_000L
+    private const val RENDER_TIMEOUT_MS = 8_000L
 
     /**
      * 取帧工位数量：MMR 很重，同时最多跑 2 个。
@@ -68,6 +68,9 @@ object NasThumbnails {
 
     /** 一次预热最多排多少张：500 个条目的目录不该全量预读。 */
     private const val WARM_LIMIT = 120
+
+    /** 一次只给"可见 ±1 屏"这么多条排预热，其余等滚动停下再补（省电、不抢带宽）。 */
+    internal const val WARM_WINDOW = 32
 
     /** 找「第一个视频」时最多往下几层（BDMV/STREAM 这类结构要三层）。 */
     private const val FIND_MAX_DEPTH = 3
@@ -95,6 +98,10 @@ object NasThumbnails {
      * 旧批次还没开工的请求直接丢掉——不会在用户已经离开的目录上继续读 NAS。
      */
     @Volatile private var warmScope = 0L
+
+    /** 滚动中暂停封面生成：别和列表/滚动抢 SMB 带宽与 CPU。 */
+    @Volatile
+    private var paused = false
     private val warmSeq = AtomicLong(0L)
 
     /** 正在处理的 key → 等待结果（同一张图被重复请求时复用同一个 Deferred）。 */
@@ -216,13 +223,20 @@ object NasThumbnails {
      *
      * @param entries 当前目录的条目（已在界面里排好序）
      */
-    fun warmUp(context: Context, entries: List<Entry>, cifs: CIFSContext?) {
+    fun warmUp(
+        context: Context,
+        entries: List<Entry>,
+        cifs: CIFSContext?,
+        /** 只排这个下标区间（窗口化）；null 表示整个列表 */
+        window: IntRange? = null,
+    ) {
         if (cifs == null || entries.isEmpty()) return
         ensurePool()
         val scope = warmSeq.incrementAndGet()
         warmScope = scope
         var queued = 0
-        for (entry in entries) {
+        for ((index, entry) in entries.withIndex()) {
+            if (window != null && index !in window) continue
             if (entry.kind != EntryKind.SMB) continue
             if (!entry.isDir && !isVideoName(entry.name)) continue   // 字幕/iso/torrent 取不了帧
             if (isBlocked(entry)) continue                      // 用户屏蔽的目录不预热
@@ -241,14 +255,33 @@ object NasThumbnails {
         if (queued > 0) Diagnostics.log("Thumb", "预热 " + queued + " 张（" + (entries.firstOrNull()?.path ?: "") + "）")
     }
 
+    /**
+     * 滚动开始/结束：滚动中暂停预热，停下后由调用方补当前可见窗口。
+     *
+     * 机械盘 + 2 路 1 MB 预读时，封面生成会把列举/滚动拖慢，也明显费电。
+     */
+    fun setPaused(value: Boolean) {
+        if (paused != value) {
+            paused = value
+            Diagnostics.log("Thumb", if (value) "滚动中，暂停封面生成" else "滚动停止，恢复封面生成")
+        }
+    }
+
     /** 离开目录 / 断开 NAS：作废还没开始的预热请求。 */
     fun cancelWarmUp() {
         warmScope = warmSeq.incrementAndGet()
+        // 离开目录时可能正好停在"滚动中"的状态，别把暂停状态留给下一个目录
+        paused = false
     }
 
     private fun spawnWorker() {
         Thread({
             while (true) {
+                // 暂停时不取新任务：队列里的请求留着，恢复后继续
+                if (paused) {
+                    Thread.sleep(150)
+                    continue
+                }
                 handle(nextRequest())
             }
         }, "thumb-worker").apply {

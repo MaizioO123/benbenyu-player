@@ -288,10 +288,39 @@ fun BrowserScreen(
             Diagnostics.log("Scroll", "恢复 url=" + nasEntriesUrl + " target=" + target + " size=" + nasEntries.size)
             kotlinx.coroutines.delay(150)
         }
-        snapshotFlow { if (gridMode) nasGridState.firstVisibleItemIndex else nasListState.firstVisibleItemIndex }
-            .collect { idx ->
+        snapshotFlow {
+            val state = if (gridMode) nasGridState else nasListState
+            (if (gridMode) nasGridState.isScrollInProgress else nasListState.isScrollInProgress) to
+                (if (gridMode) nasGridState.firstVisibleItemIndex else nasListState.firstVisibleItemIndex)
+        }
+            .collect { (scrolling, idx) ->
                 if (nasEntries.isNotEmpty()) {
                     nasScrollMemory[nasEntriesUrl] = idx
+                }
+                // 滚动中停掉封面生成（省电、不抢带宽）；停下 300ms 后补"当前可见窗口"
+                NasThumbnails.setPaused(scrolling)
+                if (!scrolling && nasEntries.isNotEmpty()) {
+                    kotlinx.coroutines.delay(300)
+                    val visible = runCatching {
+                        if (gridMode) {
+                            val info = nasGridState.layoutInfo
+                            val first = info.visibleItemsInfo.firstOrNull()?.index ?: 0
+                            val last = info.visibleItemsInfo.lastOrNull()?.index ?: first
+                            first..last
+                        } else {
+                            val info = nasListState.layoutInfo
+                            val first = info.visibleItemsInfo.firstOrNull()?.index ?: 0
+                            val last = info.visibleItemsInfo.lastOrNull()?.index ?: first
+                            first..last
+                        }
+                    }.getOrNull()
+                    if (visible != null) {
+                        val from = (visible.first - NasThumbnails.WARM_WINDOW / 2).coerceAtLeast(0)
+                        val to = (visible.last + NasThumbnails.WARM_WINDOW / 2).coerceIn(0, nasEntries.size - 1)
+                        withContext(Dispatchers.IO) {
+                            NasThumbnails.warmUp(context, nasEntries, browser.cifs(), window = from..to)
+                        }
+                    }
                 }
             }
     }
@@ -342,7 +371,10 @@ fun BrowserScreen(
                         wantFiles -> it.filter { e -> !e.isDir }
                         else -> it.filter { e -> e.isDir }
                     }
-                    withContext(Dispatchers.IO) { NasThumbnails.warmUp(context, warm, browser.cifs()) }
+                    // 只排首屏这一小段（窗口化），其余等滚动停下再补：省电，也不抢列举/滚动的带宽
+                    withContext(Dispatchers.IO) {
+                        NasThumbnails.warmUp(context, warm, browser.cifs(), window = 0 until NasThumbnails.WARM_WINDOW)
+                    }
                 }
             }
             .onFailure {
