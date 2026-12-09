@@ -53,7 +53,11 @@ def clean(text):
 
 
 def first_bullet(changelog, version):
-    """取该版本小节里的第一条 bullet（自动生成的兜底文案）。"""
+    """自动文案：优先取版本小节开头的 "> 一句话总结"，没有才退回第一条 bullet。
+
+    写成 bullet 往往是最硬核的实现细节（比如 "NasThumbnails.storeDisk() 原来..."），
+    放到官网"最近的更新"里读者看不懂；而每个版本开头的 blockquote 本来就是人写的摘要。
+    """
     pattern = re.compile(
         r"^## \[" + re.escape(version) + r"\].*?$(.*?)(?=^## \[|\Z)",
         re.M | re.S,
@@ -61,11 +65,16 @@ def first_bullet(changelog, version):
     m = pattern.search(changelog)
     if not m:
         return ""
-    for line in m.group(1).splitlines():
+    body = m.group(1)
+    for line in body.splitlines():
         line = line.strip()
-        if line.startswith("- "):
+        if line.startswith(">"):
+            summary = clean(line.lstrip("> ").strip())
+            if summary:
+                return summary
+        elif line.startswith("- "):
             return clean(line[2:])
-        if line.startswith("### "):
+        elif line.startswith("### "):
             continue
     return ""
 

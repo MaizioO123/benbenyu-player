@@ -106,14 +106,14 @@
   <table>
     <tr><th>版本</th><th>内容</th></tr>
   <!-- site-changelog:begin -->
-    <tr><td class="v">0.9.61</td><td>NasThumbnails.storeDisk() 原来每写一张 JPEG 就调 trim()：listFiles() + 对每个文件</td></tr>
-    <tr><td class="v">0.9.60</td><td>播放列表（下一集/列表菜单）里出现种子、nfo、txt 等文件</td></tr>
-    <tr><td class="v">0.9.59</td><td>.ts / .m2ts / .mts 片源：进度条和快进快退全部失效</td></tr>
-    <tr><td class="v">0.9.58</td><td>设置 → 音频 →「音频输出模块」说明补一句：开「音频直通」时建议保持自动——直通（IEC61937）要输出模块支持才能协商成功</td></tr>
-    <tr><td class="v">0.9.57</td><td>设置 → 音频 → 音频输出模块：自动 / AudioTrack / OpenSL ES</td></tr>
-    <tr><td class="v">0.9.57-beta1</td><td><em>测试版</em> · 设置 → 音频 → 音频输出模块：自动 / AudioTrack / OpenSL ES</td></tr>
-    <tr><td class="v">0.9.56</td><td>0.9.55 的"时间标签覆盖"反过来破坏了定位检测</td></tr>
-    <tr><td class="v">0.9.55</td><td>A→B→A 之后，A 的进度丢了（甚至 B 继承了 A 的位置）</td></tr>
+    <tr><td class="v">0.9.61</td><td>封面缓存不再每写一张就扫一遍目录，翻大型片库更省 IO</td></tr>
+    <tr><td class="v">0.9.60</td><td>播放列表不再混入 .torrent / .nfo 等非视频文件</td></tr>
+    <tr><td class="v">0.9.59</td><td>修 .ts 片源无法跳转（时长显示 0:00、快进直接到末尾）</td></tr>
+    <tr><td class="v">0.9.58</td><td>直通与自定义音频输出模块同时开启时给出提示</td></tr>
+    <tr><td class="v">0.9.57</td><td>正式版。把 0.9.57-beta1 的排障能力转正：音频输出模块可切换、VLC 详细日志可开关。</td></tr>
+    <tr><td class="v">0.9.57-beta1</td><td><em>测试版</em> · 测试版（prerelease）。排查「Anna 2019 的 TrueHD 7.1 Atmos 声道没声音」。</td></tr>
+    <tr><td class="v">0.9.56</td><td>修 0.9.55 没修干净的问题：同一部片重新打开后仍从 0 播，退出时还把进度覆盖成几秒。</td></tr>
+    <tr><td class="v">0.9.55</td><td>修 0.9.54 反馈的进度串片问题。</td></tr>
     <tr><td class="v">0.9.54</td><td>NAS 连不上 6 秒报错（原来几分钟）；封面生成平均 17.6s → 4.3s、滚动不再卡；续播不再先播片头；SMB 凭据不进日志</td></tr>
     <tr><td class="v">0.9.54-beta6</td><td><em>测试版</em> · 修 beta5 漏掉的本地/SAF 文件续播遮罩（冷启动重开不再看到片头）</td></tr>
     <tr><td class="v">0.9.54-beta5</td><td><em>测试版</em> · 续播不再先播片头（黑底遮住定位过程，落定即撤），进度 key 归一、时间标签修正</td></tr>
