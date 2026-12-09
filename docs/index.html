@@ -64,7 +64,7 @@
 <body>
 <header>
   <h1>笨笨鱼player</h1>
-  <div class="ver">v0.9.60</div>
+  <div class="ver">v0.9.61</div>
   <p class="sub">自托管 Android 视频播放器 · libVLC 3.6.2 + Jetpack Compose · 平板优先</p>
   <div class="badges">
     <span class="badge">本地 / SAF / NAS(SMB)</span>
@@ -82,12 +82,12 @@
 <main>
   <h2>截图</h2>
   <div class="shots">
-    <div class="shot"><img src="images/home.jpg?v=0.9.60" alt="NAS 目录列表"><span>NAS 目录：文件夹自动取帧当封面</span></div>
-    <div class="shot"><img src="images/player.jpg?v=0.9.60" alt="播放页"><span>播放页：外挂字幕 + 手势控制条</span></div>
-    <div class="shot"><img src="images/subtitles.jpg?v=0.9.60" alt="字幕菜单"><span>字幕菜单：同目录字幕、轨道切换、时间轴微调</span></div>
-    <div class="shot"><img src="images/settings.jpg?v=0.9.60" alt="设置"><span>设置：按分类分区，不再一条长列表</span></div>
-    <div class="shot"><img src="images/settings-play.jpg?v=0.9.60" alt="播放设置"><span>播放设置：控制条、循环、后台、画中画</span></div>
-    <div class="shot"><img src="images/network.jpg?v=0.9.60" alt="网络播放"><span>网络播放：只填地址，不做目录浏览</span></div>
+    <div class="shot"><img src="images/home.jpg?v=0.9.61" alt="NAS 目录列表"><span>NAS 目录：文件夹自动取帧当封面</span></div>
+    <div class="shot"><img src="images/player.jpg?v=0.9.61" alt="播放页"><span>播放页：外挂字幕 + 手势控制条</span></div>
+    <div class="shot"><img src="images/subtitles.jpg?v=0.9.61" alt="字幕菜单"><span>字幕菜单：同目录字幕、轨道切换、时间轴微调</span></div>
+    <div class="shot"><img src="images/settings.jpg?v=0.9.61" alt="设置"><span>设置：按分类分区，不再一条长列表</span></div>
+    <div class="shot"><img src="images/settings-play.jpg?v=0.9.61" alt="播放设置"><span>播放设置：控制条、循环、后台、画中画</span></div>
+    <div class="shot"><img src="images/network.jpg?v=0.9.61" alt="网络播放"><span>网络播放：只填地址，不做目录浏览</span></div>
   </div>
 
   <h2>它能干什么</h2>
@@ -106,6 +106,7 @@
   <table>
     <tr><th>版本</th><th>内容</th></tr>
   <!-- site-changelog:begin -->
+    <tr><td class="v">0.9.61</td><td>NasThumbnails.storeDisk() 原来每写一张 JPEG 就调 trim()：listFiles() + 对每个文件</td></tr>
     <tr><td class="v">0.9.60</td><td>播放列表（下一集/列表菜单）里出现种子、nfo、txt 等文件</td></tr>
     <tr><td class="v">0.9.59</td><td>.ts / .m2ts / .mts 片源：进度条和快进快退全部失效</td></tr>
     <tr><td class="v">0.9.58</td><td>设置 → 音频 →「音频输出模块」说明补一句：开「音频直通」时建议保持自动——直通（IEC61937）要输出模块支持才能协商成功</td></tr>
@@ -117,7 +118,6 @@
     <tr><td class="v">0.9.54-beta6</td><td><em>测试版</em> · 修 beta5 漏掉的本地/SAF 文件续播遮罩（冷启动重开不再看到片头）</td></tr>
     <tr><td class="v">0.9.54-beta5</td><td><em>测试版</em> · 续播不再先播片头（黑底遮住定位过程，落定即撤），进度 key 归一、时间标签修正</td></tr>
     <tr><td class="v">0.9.54-beta4</td><td><em>测试版</em> · 封面生成修正——超时真正中断（8 秒 deadline）、NAS 采样 5→2 点、文件夹封面复用视频缓存；平均取帧 17.6s → 4.3s</td></tr>
-    <tr><td class="v">0.9.54-beta3</td><td><em>测试版</em> · 修 NAS 连不上要等好几分钟才报错（统一 SMB 超时：建连 5 秒 / 响应 8 秒）</td></tr>
   <!-- site-changelog:end -->
   </table>
   <p class="note">完整记录见 <a href="https://github.com/MaizioO123/benbenyu-player/blob/main/CHANGELOG.md">CHANGELOG.md</a>；下载见 <a href="https://github.com/MaizioO123/benbenyu-player/releases">Releases</a>。</p>

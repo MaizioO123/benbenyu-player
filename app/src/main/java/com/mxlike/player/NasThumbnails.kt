@@ -162,6 +162,19 @@ object NasThumbnails {
     /** 本次会话里判定失败过的 key，避免同一目录反复重试。 */
     private val negative = HashSet<String>()
 
+    /**
+     * 距上次清理缓存目录又写了几张封面。
+     *
+     * 以前每写一张都调一次 trim()：它会 listFiles + 对每个文件 stat + length。
+     * 缓存上限 200 MB、单张 20~60 KB，攒到几千个文件后，浏览一个 32 项目录
+     * 就是 32 次全目录扫描（十几万次 stat），纯属浪费。
+     * 现在累计写满 TRIM_EVERY 张才清一次。
+     */
+    private val writesSinceTrim = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** 每写这么多张封面才清理一次缓存目录。 */
+    private const val TRIM_EVERY = 32
+
     private fun dir(context: Context): File =
         File(context.cacheDir, DIR_NAME).apply { mkdirs() }
 
@@ -595,7 +608,10 @@ object NasThumbnails {
             if (file.exists()) file.delete()
             tmp.renameTo(file)
         }
-        runCatching { trim(context) }
+        if (writesSinceTrim.incrementAndGet() >= TRIM_EVERY) {
+            writesSinceTrim.set(0)
+            runCatching { trim(context) }
+        }
     }
 
     /**
@@ -648,6 +664,7 @@ object NasThumbnails {
         memory.evictAll()
         negative.clear()
         skipped.clear()
+        writesSinceTrim.set(0)
     }
 }
 
