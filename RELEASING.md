@@ -1,279 +1,208 @@
 # 发版手册
 
-这份文件写给「下次的自己」。每发一个版本照着做一遍即可，不需要重新摸索。
+写给「下次的自己」，也写给想照抄这套流程的别的项目。每发一版照着做一遍即可。
+
+> 约定：`%SRC%` = 可发布的源码目录（**唯一真源**），`%WS%` = 本机工作区（构建、缓存、推送暂存都在这），
+> `%VER%` = 版本号（如 `0.9.62`），`%CODE%` = 递增的 versionCode。
+> 具体路径因人而异，本手册一律用占位符，不含本机绝对路径。
 
 ---
 
-## 0. 先记住三件事
+## 0. 三个目录，别混用
 
-> 约定：`%WS%` = 本机工作区（放构建产物、代理缓存等），`%SRC%` = 可发布的源码目录（发版源）。
-> 具体路径因人而异，本手册一律用这两个占位，不含任何本机路径。
+| 目录 | 作用 | 规矩 |
+|---|---|---|
+| `%SRC%` | **唯一真源**，所有手改都在这 | 不在这里构建，避免产物污染 |
+| `%WS%\mxlike-build\mxlike` | 构建副本 | 由 `%SRC%` 覆盖同步；**只用来编译** |
+| `%WS%\github-publish\<repo>` | 推送暂存 | 由 `%SRC%` 覆盖同步；**只用来推 GitHub** |
 
-1. **这台机器上没有 git**（Windows 侧）。代码通过 **GitHub REST API** 上传，不要去找 `git.exe`。
-2. **构建环境在** `%WS%\build-env\`
-   （JDK 17 / Android SDK 35 / Gradle 缓存 / 模拟器），不要再往 `%TEMP%` 里放。
-3. **签名密钥不进仓库**：本地 `mxlike/keystore/benbenyu.jks` + `mxlike/keystore.properties`，
-   两者都在 `.gitignore` 里。别人 clone 下来没有它们时，Gradle 自动退回默认 debug 签名。
+为什么要三份：构建会把 `build/`、`.gradle/` 写得到处都是；推送只想要干净的可发布文件。分开之后
+「源是什么」永远只有一个答案。
 
 ---
 
-## 1. 改版本号
+## 1. 版本号只有一个来源
 
-`mxlike/app/build.gradle.kts`：
+`app/gradle.properties`：
 
-```kotlin
-versionCode = 52          // 每个版本 +1，不能重复
-versionName = "0.9.23"    // 次版本号代表功能批次
+```properties
+APP_VERSION=%VER%
+APP_VERSION_CODE=%CODE%      # 每个版本 +1，不能重复、不能回退
 ```
 
+`python scripts/bump.py %VER%` 会一次性改掉：`gradle.properties`、`README.md`、`README.en.md`、
+`docs/index.html`（含所有 `?v=` 缓存戳）、`releases.txt`，并自动重新生成官网「最近的更新」表。
+
+`python scripts/check_version.py` 校验六项（CHANGELOG 顶部 / 中英 README / 官网徽章 / `?v=` / releases.txt /
+官网表格首行）；CI 里也跑这个，**版本号不一致直接红**。
+
 ---
 
-## 2. 写更新日志
+## 2. 写 CHANGELOG
 
-打开 `CHANGELOG.md`，把 `## [Unreleased]` 里的内容挪到新的版本小节：
+新小节插在**最新位置**（beta 之上；正式版转正时把 beta 小节留在下面）：
 
 ```markdown
-## [0.9.24] - 2026-12-06
+## [%VER%] - YYYY-MM-DD
 
-### 新增
-- ...
+> 一句话总结（官网表格会优先用这一行，务必写人话，别写实现细节）
+
 ### 修复
 - 症状 → 原因 → 修法
+
+### 变更
+- 从什么变成什么
+
+### 验证
+- 单测 N 个 0 失败；真机/模拟器验了哪几条
 ```
 
-三条写作要求：写影响范围、写「从什么变成什么」、修复项写清「为什么之前会坏」。
+写作要求：写**影响范围**、写「从什么变成什么」、修复项写清「之前为什么会坏」。
 
 ---
 
-## 3. 编译与检查
+## 3. 构建
 
 ```powershell
-# 1) 同步源码到工作区构建副本（沙箱只允许写工作区），并编译 arm64 包
-pwsh -File %WS%\build-ws.ps1
-
-# 2) lint（abortOnError=true，必须过）
 $ws = '%WS%'
-$env:JAVA_HOME = "$ws\build-env\jdk"
-$env:ANDROID_HOME = "$ws\build-env\sdk"; $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
+$env:JAVA_HOME        = "$ws\build-env\jdk"
+$env:ANDROID_HOME     = "$ws\build-env\sdk"
+$env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
 $env:GRADLE_USER_HOME = "$ws\build-env\gradle-home"
-$env:TEMP = "$ws\build-temp"; $env:TMP = "$ws\build-temp"
+$env:TEMP = "$ws\build-temp"; $env:TMP = $env:TEMP
+
+# 先把版本文件同步进构建副本
 & "$ws\mxlike-build\mxlike\gradlew.bat" -p "$ws\mxlike-build\mxlike" --console=plain `
-    "-Pkotlin.compiler.execution.strategy=in-process" app:lintDebug
+    "-Pkotlin.compiler.execution.strategy=in-process" `
+    app:assembleArm64Release app:assembleX86Release app:testArm64DebugUnitTest app:lintArm64Release
 ```
 
-产物：`mxlike-build\mxlike\app\build\outputs\apk\debug\app-debug.apk`
-
-核对两件事（两条都必须对）：
-
-```powershell
-# 版本号 / ABI（发版必须是 arm64-v8a only）
-& "$ws\build-env\sdk\build-tools\35.0.0\aapt2.exe" dump badging <apk> | Select-String "versionName|native-code"
-
-# 签名证书（应始终是 6a3606…dd2，否则老版本无法覆盖升级）
-& "$ws\build-env\sdk\build-tools\35.0.0\apksigner.bat" verify --print-certs <apk>
-```
-
-把产物复制成两份：`mxlike-handoff\dist\benbenyu-vX.Y.Z-arm64.apk` 和
-`default-workspace\deliverables\` 下同名副本；旧包移进 `dist\archive\`。
+**必须全绿**：两个 ABI 的 release、单元测试、lint（`abortOnError=true`）。
+产物在 `app/build/outputs/apk/{arm64,x86}/release/`。
 
 ---
 
-## 4. 上传代码到 GitHub
-
-仓库：`MaizioO123/benbenyu-player`（public，默认分支 `main`）。
-
-### 4.1 先准备一份"可发布副本"
-
-不要直接推整个工作目录——里面可能有构建产物、key、临时文件。
+## 4. 产物校验（两条都必须对）
 
 ```powershell
-$ws = '%WS%'
-$stage = "$ws\github-publish\benbenyu-player"
-robocopy '%SRC%' $stage /E `
-    /XD build .gradle .git .kotlin keystore /XF *.apk *.log local.properties keystore.properties `
-    /NFL /NDL /NJH /NJS /NP
+$bt = "$ws\build-env\sdk\build-tools\36.1.0"
+& "$bt\aapt2.exe" dump badging <apk> | Select-String "versionCode|versionName|native-code"
+& "$bt\apksigner.bat" verify --print-certs <apk>
 ```
 
-- **不要把 `keystore/`、`keystore.properties`、`local.properties` 带进去**
-- 文档里的 NAS 地址/账号/密码必须换成占位符再上传（用 `Select-String` 自查一遍）
-- 上传前顺手 `Get-ChildItem -Recurse -File | Select-String "<真实密码片段>|<密码>|192\.168\."` 确认零命中
+- `versionCode` / `versionName` 必须与 `gradle.properties` 一致
+- 签名证书指纹必须与上一版相同（否则老版本无法覆盖升级）
 
-### 4.2 用 Contents API 逐个 PUT
+---
 
-Python（用 DSH 自带的解释器）+ `gh auth token`：
+## 5. 命名与交付
+
+```
+benbenyu-v%VER%-arm64.apk        # 平板/手机主包
+benbenyu-v%VER%-x86_64.apk       # 模拟器/Chromebook
+```
+
+放两处：`%WS%\deliverables\`（本机留档）和 `%WS%\dist\`（上传用）。
+**`deliverables` 只留当前版**，旧包删掉，避免下次拿错。
+
+---
+
+## 6. 发布说明 + 安全扫描
+
+写 `release-notes-%VER%.md`：一句话定位 + 改了什么 + 怎么验证 + 安装说明（versionCode 从多少到多少）。
+
+```powershell
+python %WS%\scan_public.py --notes %WS%\release-notes-%VER%.md
+```
+
+扫描项：真实文件名/目录名、账号密码、内网地址、绝对路径。**发布说明和仓库文本都过一遍**，
+输出必须干净（`扫描完成：可删` 之类）。这条不是形式主义——公开仓库泄露过一次 NAS 凭据。
+
+---
+
+## 7. 推送仓库
+
+```powershell
+robocopy %SRC% %WS%\github-publish\<repo> /E /XD build .gradle .idea .kotlin .git keystore __pycache__ `
+    /XF *.apk *.log local.properties keystore.properties *.jks *.keystore *.pyc /NFL /NDL /NJH /NJS /NP
+python %WS%\push_atomic.py --dry-run          # 先看会改哪些文件
+python %WS%\push_atomic.py --message "release: %VER%（一句话）"
+```
+
+为什么用 `push_atomic.py` 而不是逐文件 PUT：Contents API 一次只提交一个文件，五六个文件就是
+五六个 commit，中间态会让 CI 在"半新半旧"的代码上跑并报红。Git Data API 走
+`blobs → tree → commit → ref`，**一次提交、一次 CI**。
+
+> 隔壁项目如果有 `git`，这一步直接 `git add -A && git commit && git push` 即可，效果等价。
+
+---
+
+## 8. 建 Release 并上传资产
+
+```powershell
+$gh = 'gh'   # 或完整路径
+$body = Get-Content "%WS%\release-notes-%VER%.md" -Raw
+@{ tag_name = "v%VER%"; target_commitish = 'main'; name = "v%VER%"; body = $body; draft = $false; prerelease = $false } |
+    ConvertTo-Json -Depth 5 | Set-Content "%WS%\rel-payload.json" -Encoding UTF8
+$json = & $gh api -X POST repos/<owner>/<repo>/releases --input "%WS%\rel-payload.json"
+$id = ($json | ConvertFrom-Json).id
+foreach ($f in 'benbenyu-v%VER%-arm64.apk','benbenyu-v%VER%-x86_64.apk') {
+    & $gh api -X POST "https://uploads.github.com/repos/<owner>/<repo>/releases/$id/assets?name=$f" `
+        -H "Content-Type: application/octet-stream" --input "%WS%\dist\$f"
+}
+& $gh api "repos/<owner>/<repo>/releases/latest" --jq '.tag_name'
+```
+
+`latest` 必须指向新版本（prerelease 不会抢 `latest`，这是 beta 与正式版的区别）。
+
+---
+
+## 9. 发完检查
+
+1. CI 三个 job 全绿：`build` / `lint` / `version-check`
+2. 官网已更新：徽章版本、更新表首行 = 新版本（`?v=` 加时间戳强制刷新）
+3. Release 里资产数量、大小正确
+4. 收尾：删旧包、停 java/模拟器、`push_atomic.py --dry-run` 报告"没有差异"
+
+---
+
+## 10. beta 与正式版
+
+| | beta | 正式版 |
+|---|---|---|
+| 版本号 | `%VER%-betaN`（如 `0.9.57-beta1`） | `%VER%` |
+| Release | `prerelease = true` | `prerelease = false` |
+| `latest` | 不动 | 指向它 |
+| 转正 | 写正式版 CHANGELOG 小节（在 beta 之上）+ `bump.py %VER%`，代码不动 |
+
+beta 阶段用来让用户先验；正式版只是"同一份代码 + 正式 CHANGELOG + 抬 versionCode"。
+
+---
+
+## 11. 热修与回滚
+
+- **热修**：从当前正式版起一个 `X.Y.Z+1`，只带最小修复；CHANGELOG 写清"修 X.Y.Z 的什么"
+- **回滚**：不动 tag（用户可能已下载），发一个更高的 `versionCode` 把行为改回去；
+  Release 里说明"本版回滚了 X.Y.Z 的改动"
+- **绝不**删除已发布 tag / 重传同名资产——会破坏别人的下载与签名信任链
+
+---
+
+## 12. 给别的项目抄什么
+
+最小可用清单（按顺序）：
+
+1. **版本号单一来源** + `bump`/`check` 两个脚本，CI 里跑 `check`
+2. **release 签名**（`keystore.properties` 进 `.gitignore`，缺失时退回 debug 签名）
+3. **CHANGELOG + 发布说明**：一个版本一节，摘要写人话
+4. **发版前脱敏扫描**（自己写 20 行正则也值）
+5. **一次性推送**（`git push` 或 Git Data API），避免中间态触发 CI
+6. **CI**：`build` + `lint` + `version-check` 三件套
+7. **`latest` 语义**：正式版抢 `latest`，beta 不抢
+
+`push_atomic.py` / `scan_public.py` 可以整份拷走，只改文件顶部三个常量：
 
 ```python
-import base64, json, os, subprocess, urllib.request, urllib.parse
-
-OWNER, REPO, BRANCH = "MaizioO123", "benbenyu-player", "main"
-STAGE = r"%WS%\github-publish\benbenyu-player"
-token = subprocess.check_output(["gh", "auth", "token"], text=True).strip()
-
-def api(method, path, payload=None):
-    req = urllib.request.Request(
-        "https://api.github.com" + path,
-        data=json.dumps(payload).encode() if payload is not None else None,
-        method=method,
-    )
-    req.add_header("Authorization", "Bearer " + token)
-    req.add_header("Accept", "application/vnd.github+json")
-    req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, timeout=120) as r:
-        return json.loads(r.read().decode() or "{}")
-
-for rel in ["app/build.gradle.kts", "CHANGELOG.md"]:      # 改成这次要更新的文件
-    content = base64.b64encode(open(os.path.join(STAGE, rel), "rb").read()).decode()
-    path = urllib.parse.quote(rel)
-    try:
-        cur = api("GET", f"/repos/{OWNER}/{REPO}/contents/{path}?ref={BRANCH}")
-        sha = cur["sha"]
-    except Exception:
-        sha = None
-    payload = {"message": f"更新 {rel}", "content": content, "branch": BRANCH}
-    if sha:
-        payload["sha"] = sha
-    api("PUT", f"/repos/{OWNER}/{REPO}/contents/{path}", payload)
-    print("ok", rel)
+OWNER, REPO, BRANCH = "<owner>", "<repo>", "main"
+STAGE = r"<推送暂存目录>"
 ```
-
-注意：
-
-- **空仓库**不能用 `POST /git/refs` 起头，会 409 `Git Repository is empty`；先 PUT 一个文件建立首个提交
-- 想压缩历史：用同一个 tree 建一个无父 commit，再 `PATCH /git/refs/heads/main`（带 `force`）
-- 改 `.github/workflows/*` 需要 token 带 `workflow` scope；没有就先 `gh auth refresh -h github.com -s workflow`
-
-### 4.3 如果以后装了 Git for Windows
-
-那就可以用常规流程：`git add -A && git commit -m "..." && git push`，其余步骤不变。
-
----
-
-## 5. 发布 Release
-
-```powershell
-$ws  = '%WS%'
-$apk = "$ws\deliverables\benbenyu-v0.9.24-arm64.apk"
-
-gh release create v0.9.24 "$apk#笨笨鱼player v0.9.24（arm64）" `
-    -R MaizioO123/benbenyu-player `
-    --target main `
-    --title "v0.9.24 — 一句话主题" `
-    --notes-file "$ws\github-publish\benbenyu-player\CHANGELOG-notes-0.9.24.md"
-```
-
-- `--notes-file` 用**从 CHANGELOG 里摘出来的这一版内容**，不要整份贴上去
-- 说明正文可以套 `RELEASING.md` 里的模板（见下），末尾补一行指向 CHANGELOG 的绝对链接
-- 资产名统一 `benbenyu-vX.Y.Z-arm64.apk`
-
-Release 说明模板：
-
-```markdown
-一句话概括这个版本。
-
-## 新增
-- ...
-
-## 修复
-- 症状 → 原因 → 修法
-
-## 安装
-下载 `benbenyu-vX.Y.Z-arm64.apk`，覆盖安装即可（与之前版本同一签名）。仅 arm64。
-
----
-完整变更见 [CHANGELOG.md](https://github.com/MaizioO123/benbenyu-player/blob/main/CHANGELOG.md)。
-```
-
----
-
-## 6. Pages 站点
-
-`docs/index.html` 为入口（配 `docs/.nojekyll`），GitHub Pages 源设为 **main /docs**，
-推送到 main 会自动触发 `pages-build-deployment`，约 30 秒后生效：
-<https://maizioo123.github.io/benbenyu-player/>
-
-改截图：`docs/images/home.jpg`、`player.jpg`、`settings.jpg`（建议 720px 宽、JPEG q≈4，单张 30–70 KB）。
-拍图方式见第 8 节。
-
----
-
-## 7. CI
-
-`.github/workflows/build.yml`：push 到 main 自动 `assembleDebug` 并上传 artifact（保留 90 天）。
-
-- 只改 `*.md` / `docs/**` / `LICENSE` 时跳过（`paths-ignore`）
-- 手动跑：`gh workflow run build.yml -R MaizioO123/benbenyu-player`
-- 看结果：`gh run list -R MaizioO123/benbenyu-player --limit 3`
-
----
-
-## 8. 本机特殊坑（都踩过）
-
-### 沙箱只能写工作区
-
-Gradle 守护进程在 `Documents\mxlike-handoff\mxlike` 里建 `.gradle\8.9\fileHashes\...lock` 会
-`AccessDeniedException`，Kotlin 编译器写 `%TEMP%` 也一样。所以：
-
-- 源码固定同步到 `default-workspace\mxlike-build\mxlike` 再编译
-- `TEMP/TMP` 指到 `default-workspace\build-temp`
-- 加 `-Pkotlin.compiler.execution.strategy=in-process`
-
-### 模拟器起不来
-
-解压出来的 emulator 带 **Low 完整性标签**，Low 进程写不了用户 Temp，netsimd 报
-`os error 5`、adb 永远 offline。修：
-
-```powershell
-icacls "$ws\build-env\sdk\emulator" /setintegritylevel "(OI)(CI)M" /T /C /Q
-icacls "$ws\build-env\sdk\system-images" /setintegritylevel "(OI)(CI)M" /T /C /Q
-icacls "$ws\emulator-home" /setintegritylevel "(OI)(CI)M" /T /C /Q
-```
-
-启动参数：`-avd mxlike -no-window -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048 -cores 2`，
-API 35 大约 60 秒 `sys.boot_completed=1`。
-
-### 媒体库不认新推的文件
-
-`MEDIA_SCANNER_SCAN_FILE` 广播在新系统上已失效，用：
-
-```powershell
-adb push 视频 /sdcard/Movies/
-adb shell content call --uri content://media --method scan_volume --arg external_primary
-```
-
-### 截图
-
-- 应用数据要清干净（`adb shell pm clear com.mxlike.player`），只留一段测试视频，避免把私人片名拍进去
-- 播放页截图：先点一下画面唤出控制条，**200ms 内**抓图，否则 3 秒后自动隐藏
-- 拍完用 `ffmpeg -i in.png -vf scale=720:-1 -q:v 4 out.jpg` 压一遍再上传
-
-### 模拟器验证能力边界
-
-- swiftshader 播不了 10bit HEVC（黑屏有声），这类只能真机验
-- 音量/亮度数值在模拟器里看不出来（背光不进截图）
-
----
-
-## 9. 发版检查清单
-
-```markdown
-- [ ] versionCode +1、versionName 已改
-- [ ] CHANGELOG 已写（Unreleased → 新版本小节 + 日期）
-- [ ] assembleDebug 通过、lintDebug 通过
-- [ ] APK 版本号 / arm64 only / 证书 SHA-256 = 6a3606…dd2
-- [ ] dist 与 deliverables 各放一份，旧包进 dist\archive
-- [ ] 发布副本已排除 keystore / keystore.properties / local.properties / build
-- [ ] 文档里 NAS 地址、账号、密码已脱敏（自查零命中）
-- [ ] 代码已推到 main，CI 绿
-- [ ] Release 已建，APK 资产已挂，说明指向 CHANGELOG
-- [ ] Pages 站点能打开、截图正常显示
-```
-
-## 官网「最近的更新」表格
-
-`docs/index.html` 里那张表**不再手写**（以前漏过一次）。
-
-- 人工卖点放 `scripts/site_highlights.json`（版本 → 一句话），优先使用
-- 没有人工文案的版本，自动取 `CHANGELOG.md` 该版本第一条 bullet
-- 行按 `releases.txt` 倒序，只输出最近 12 行
-- `bump.py` 发版时会自动跑 `scripts/gen_site_changelog.py`；也可以手动跑
-- 插入位置由 `<!-- site-changelog:begin -->` / `<!-- site-changelog:end -->` 标记
