@@ -1577,6 +1577,42 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             before = before,
             names = subtitles.map { path -> decodedFileNameOf(path) },
         )
+        ensureExternalSpuSelected(before)
+    }
+
+    /**
+     * 兜底：把刚挂上的外挂字幕显式选中。
+     *
+     * WMV/ASF 这类容器在"刚开播"时，`addSlave(select = true)` 会返回 true、轨道也确实加进了列表，
+     * 但 libVLC 不会真的切到它（`spuTrack` 仍是 -1）——表现就是"字幕识别到了却不显示"，
+     * 手动在菜单里再选一次就正常（那时播放器已经跑了几秒）。
+     *
+     * 这里在 800ms / 2s 各查一次：只要新轨道在、且当前没有选中的字幕轨，就显式 setSpuTrack。
+     * 若用户事先选过字幕轨（desiredSubtitleTrack != null），不抢用户的选择。
+     */
+    private fun ensureExternalSpuSelected(before: Set<Int>) {
+        if (desiredSubtitleTrack != null) return
+        for (delayMs in longArrayOf(800L, 2_000L)) {
+            mainHandler.postDelayed({
+                if (released || desiredSubtitleTrack != null) return@postDelayed
+                runCatching {
+                    val tracks = mediaPlayer.spuTracks ?: return@runCatching
+                    // 注意：spuTracks 里包含 id = -1 的 "Disable" 项，不能当成外挂轨；
+                    // 曾经因为取了列表第一个（正好是 -1）把字幕直接设回"关闭"。
+                    val added = tracks.filter { it.id >= 0 && it.id !in before }
+                    if (added.isEmpty()) return@runCatching
+                    val current = mediaPlayer.spuTrack
+                    if (current >= 0) return@runCatching
+                    val target = added.first().id
+                    mediaPlayer.spuTrack = target
+                    Diagnostics.log(
+                        "Sub",
+                        "补选外挂字幕 id=" + target + " ok=" + (mediaPlayer.spuTrack == target) +
+                            " 候选=" + added.map { it.id },
+                    )
+                }
+            }, delayMs)
+        }
     }
 
     private fun handleEndReached() {
