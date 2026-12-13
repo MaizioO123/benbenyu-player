@@ -10,9 +10,9 @@ class CoverRuleTest {
 
     @Test
     fun `英文规则按词匹配，不会误伤相似词`() {
-        // 曾经的 bug：规则 eva 把 Evangelion 也屏蔽了
-        assertTrue(CoverRule.isBlocked("EVA", "smb://nas/movie/EVA/", listOf("eva"), false))
-        assertFalse(CoverRule.isBlocked("Evangelion", "smb://nas/movie/Evangelion/", listOf("eva"), false))
+        // 曾经的 bug：规则 abc 把 abcd 也屏蔽了
+        assertTrue(CoverRule.isBlocked("abc", "smb://nas/movie/abc/", listOf("abc"), false))
+        assertFalse(CoverRule.isBlocked("abcd", "smb://nas/movie/abcd/", listOf("abc"), false))
     }
 
     @Test
@@ -22,19 +22,19 @@ class CoverRuleTest {
 
     @Test
     fun `规则为空不屏蔽`() {
-        assertFalse(CoverRule.isBlocked("EVA", "smb://nas/movie/EVA/", emptyList(), false))
+        assertFalse(CoverRule.isBlocked("abc", "smb://nas/movie/abc/", emptyList(), false))
     }
 
     @Test
     fun `只看当前层时子目录不受影响`() {
-        val child = "smb://nas/movie/EVA/Season1/"
-        assertFalse(CoverRule.isBlocked("Season1", child, listOf("eva"), includeSubdirs = false))
+        val child = "smb://nas/movie/abc/Season1/"
+        assertFalse(CoverRule.isBlocked("Season1", child, listOf("abc"), includeSubdirs = false))
     }
 
     @Test
     fun `勾选包含子目录后子目录也命中`() {
-        val child = "smb://nas/movie/EVA/Season1/"
-        assertTrue(CoverRule.isBlocked("Season1", child, listOf("eva"), includeSubdirs = true))
+        val child = "smb://nas/movie/abc/Season1/"
+        assertTrue(CoverRule.isBlocked("Season1", child, listOf("abc"), includeSubdirs = true))
     }
 
     @Test
@@ -44,12 +44,12 @@ class CoverRuleTest {
 
     @Test
     fun `大小写不敏感且忽略尾部斜杠`() {
-        assertTrue(CoverRule.isBlocked("eVa", "smb://nas/MOVIE/Eva/", listOf("EVA"), false))
+        assertTrue(CoverRule.isBlocked("aBc", "smb://nas/MOVIE/Abc/", listOf("abc"), false))
         assertTrue(CoverRule.isBlocked("x", "smb://nas/x/", listOf("X"), false))
     }
 
     @Test
     fun `空规则行被忽略`() {
-        assertEquals(listOf("魔戒", "eva"), CoverRule.parseRules("  魔戒 \n\n  eva  \n"))
+        assertEquals(listOf("示例", "abc"), CoverRule.parseRules("  示例 \n\n  abc  \n"))
     }
 }

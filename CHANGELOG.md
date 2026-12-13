@@ -35,7 +35,7 @@
 
 ## [0.9.63] - 2026-12-14
 
-> 修「字幕识别到了却不显示」（实测于 NAS 魔神坛斗士 的 WMV 文件夹）。
+> 修「字幕识别到了却不显示」（实测于 NAS 上一个 WMV 老番目录）。
 
 ### 修复
 - **WMV/ASF 片源：自动匹配的外挂字幕挂上了但不显示**
@@ -165,7 +165,7 @@
   - Android 版 libVLC 不带 FILE logger，`--logfile` 不生效，所以用应用内抓 logcat
 
 ### 排查记录（未复现，留档）
-- `Anna.2019.2160p.UHD.BluRay.x265-AAAUHD` 的 `#1` TrueHD 7.1 Atmos 曾在平板上一度无声，`#2` AC3 5.1 正常
+- 某部 UHD 片的 `#1` TrueHD 7.1 Atmos 音轨曾在平板上一度无声，`#2` AC3 5.1 正常
 - 同版本（0.9.56）在手机上 `#1` 有声音；平板上后来也恢复正常（自动模块、外放、重启后仍正常）
 - 日志里能看到的失败链：`too low audio sample frequency` → `failed to create audio output` → `module not functional` → 之后回退；静音时疑似回退未成功
 - 结论：**偶发，无法归因到代码**；再复现时用上面的详细日志抓取证
@@ -185,7 +185,7 @@
   - Android 版 libVLC 不带 FILE logger，所以 `--logfile` 不生效，改用应用内抓 logcat
 
 ### 已知问题（待定位）
-- `Anna.2019.2160p.UHD.BluRay.x265-AAAUHD`：`#1` TrueHD 7.1 Atmos 无声，`#2` AC3 5.1 正常
+- 某部 UHD 片：`#1` TrueHD 7.1 Atmos 无声，`#2` AC3 5.1 正常
 - 同库 TrueHD **5.1** 的片（Ghost in the Shell、Watchmen）有声，说明不是「TrueHD 都不行」
 - MX Player 选这条 `#1` 同样提示「格式不支持」
 - 模拟器上这条能解码并下混成 `s16l 48kHz Stereo`（日志可见），所以更像设备侧音频输出问题
@@ -705,7 +705,7 @@
 - 规则行会显示当前作用范围（「仅当前层级」/「含子目录」）
 
 ### 变更
-- 规则改按词匹配：英文/数字规则要求前后不是字母数字，`eva` 不会再误伤 `Evangelion`；中文规则仍按包含算，`魔戒` 能命中 `魔戒全集`
+- 规则改按词匹配：英文/数字规则要求前后不是字母数字，`eva` 不会再误伤 `Evangelion`；中文规则仍按包含算：关键词 `甲` 会命中 `甲乙`
 
 ---
 
