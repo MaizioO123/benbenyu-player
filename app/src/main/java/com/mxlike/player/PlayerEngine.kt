@@ -261,6 +261,9 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
 
     private var playerSource: String? = null
 
+    /** 本次媒体是 WMV/ASF 系列吗：这类容器要晚一点挂外挂字幕才有效。 */
+    private var currentIsWmvLike = false
+
     /** 与 playerSource 配对的 URI（content:// 的进度 key 要用它的显示名+大小）。 */
     private var playerOpenUri: Uri? = null
 
@@ -472,7 +475,9 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         tracksVersion++
         when (type) {
             MediaPlayer.Event.Playing -> {
-                // 播放真正开始了才挂外挂字幕：之前 addSlave 会被 libVLC 忽略
+                // 播放真正开始了才挂外挂字幕：之前 addSlave 会被 libVLC 忽略。
+                // 再延后 1.8 秒——WMV/ASF 在 Playing 的 0 秒挂上去的轨道是"半成品"：
+                // 轨道列表里有、也能被选中，但解码器不出画面（手动晚点选就正常）。
                 runCatching { applyPendingSubtitles() }
                 // 排障开关打开时，抓一次 logcat 里的 libVLC 日志（音频输出模块/解码器选择）
                 if (settings.vlcVerbose.value && !logcatCaptured) {
@@ -1210,6 +1215,9 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         }
         val primaryKey = positionKey(source, uri)
         val legacyKey = key(source)
+        currentIsWmvLike = displayNameOf(source, uri).lowercase().let {
+            it.endsWith(".wmv") || it.endsWith(".asf")
+        }
         resumeMaskRequested = maskResume
         pendingResume = prefs.getLong(primaryKey, 0L).takeIf { it > 0L }
             ?: prefs.getLong(legacyKey, 0L)
@@ -1578,6 +1586,21 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             names = subtitles.map { path -> decodedFileNameOf(path) },
         )
         ensureExternalSpuSelected(before)
+        // WMV/ASF 的坑：开播瞬间挂上去的轨道是"半成品"——轨道列表里有、也能被选中，
+        // 但解码器不出画面（手动晚点选就正常）。实测必须再 addSlave 一次才真正生效，
+        // 单纯把第一次挂载推迟到 4 秒也不行（第 7 集验证过）。
+        if (currentIsWmvLike) {
+            mainHandler.postDelayed({
+                if (released) return@postDelayed
+                resolved.forEach { path ->
+                    val ok = runCatching {
+                        mediaPlayer.addSlave(IMedia.Slave.Type.Subtitle, Uri.parse(path), true)
+                    }.getOrDefault(false)
+                    Diagnostics.log("Sub", "WMV 二次挂载 ok=" + ok + " " + path.substringAfterLast('/'))
+                }
+            }, 4_000)
+        }
+
     }
 
     /**
@@ -1591,24 +1614,29 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
      * 若用户事先选过字幕轨（desiredSubtitleTrack != null），不抢用户的选择。
      */
     private fun ensureExternalSpuSelected(before: Set<Int>) {
-        if (desiredSubtitleTrack != null) return
-        for (delayMs in longArrayOf(800L, 2_000L)) {
+        // 只有"上次明确关掉了字幕"才不干预（记住的轨道 id = -1）。
+        // 注意不能因为 desiredSubtitleTrack 非空就跳过：那多半是上次手动选的外挂轨，
+        // 而 applyTrackPreferences 在 600ms 跑的时候外挂轨还没挂上，匹配必然落空。
+        if (desiredSubtitleTrack?.first == -1) return
+        // WMV/ASF 上 spuTrack 会被"接受但不出画面"：刚开播时设一次不够，
+        // 解码器就绪前设置等于没设。这里多次重试，每次都把目标轨重新 set 一遍。
+        for (delayMs in longArrayOf(800L, 2_500L, 5_000L, 9_000L)) {
             mainHandler.postDelayed({
-                if (released || desiredSubtitleTrack != null) return@postDelayed
+                if (released || desiredSubtitleTrack?.first == -1) return@postDelayed
                 runCatching {
                     val tracks = mediaPlayer.spuTracks ?: return@runCatching
-                    // 注意：spuTracks 里包含 id = -1 的 "Disable" 项，不能当成外挂轨；
-                    // 曾经因为取了列表第一个（正好是 -1）把字幕直接设回"关闭"。
+                    // spuTracks 里含 id = -1 的 "Disable" 项，不能当成外挂轨
                     val added = tracks.filter { it.id >= 0 && it.id !in before }
                     if (added.isEmpty()) return@runCatching
+                    // 选**最后**挂上的那条：WMV 上第一条是半成品，后挂的才真正出画面
+                    val target = added.last().id
                     val current = mediaPlayer.spuTrack
-                    if (current >= 0) return@runCatching
-                    val target = added.first().id
                     mediaPlayer.spuTrack = target
                     Diagnostics.log(
                         "Sub",
-                        "补选外挂字幕 id=" + target + " ok=" + (mediaPlayer.spuTrack == target) +
-                            " 候选=" + added.map { it.id },
+                        "补选外挂字幕 id=" + target + " 当前=" + current +
+                            " 结果=" + mediaPlayer.spuTrack + " 候选=" + added.map { it.id } +
+                            " @" + delayMs + "ms",
                     )
                 }
             }, delayMs)
@@ -1836,7 +1864,10 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         val meta = mediaTrackMap()
         // 同一个字幕文件被挂两次时（自动匹配 + 记忆里的手动加载），libVLC 会给出两条完全
         // 相同的轨道；这里按显示名去重，菜单里只留一条。
-        val unique = descriptions.distinctBy { desc -> externalSubtitleNames[desc.id] ?: desc.name }
+        // 去重保留**最后一条**：WMV 上会挂两遍，前一条是"半成品"，后一条才真正出画面
+        val unique = descriptions.reversed()
+            .distinctBy { desc -> externalSubtitleNames[desc.id] ?: desc.name }
+            .reversed()
         return unique.map { desc ->
             val track = meta[desc.id]
             val language = languageLabel(track?.language ?: "")
