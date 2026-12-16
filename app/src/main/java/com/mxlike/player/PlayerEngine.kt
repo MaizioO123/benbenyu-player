@@ -1422,7 +1422,38 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             runCatching { out.writeBytes(utf8) }.getOrNull()
         }
         if (out.length() == 0L) return null
+        // 字幕缓存也有上限：否则每看过一部带外挂字幕的片就多一个文件，只增不减
+        runCatching { trimSubtitleCache() }
         return android.net.Uri.fromFile(out).toString()
+    }
+
+    /**
+     * 清理 cache/subs：超过 30 天没动过的删掉；总量超过 50 MB 时按最久未用删到上限以内。
+     *
+     * 这些文件是"挂字幕时转成 UTF-8 的副本"，同名同内容按内容哈希复用，不会重复存；
+     * 但看过的片越多文件越多，所以和封面缓存一样需要 TTL + 上限。
+     */
+    private fun trimSubtitleCache() {
+        val dir = File(appContext.cacheDir, "subs")
+        val files = dir.listFiles() ?: return
+        val now = System.currentTimeMillis()
+        var total = 0L
+        val alive = ArrayList<File>(files.size)
+        for (f in files) {
+            if (now - f.lastModified() > SUBTITLE_CACHE_TTL_MS) {
+                f.delete()
+                continue
+            }
+            total += f.length()
+            alive.add(f)
+        }
+        if (total <= SUBTITLE_CACHE_MAX_BYTES) return
+        alive.sortBy { it.lastModified() }
+        for (f in alive) {
+            if (total <= SUBTITLE_CACHE_MAX_BYTES) break
+            total -= f.length()
+            f.delete()
+        }
     }
 
 
@@ -2529,6 +2560,10 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         const val KEY_USER = "last_user"
         const val KEY_REMEMBER_PASSWORD = "remember_password"
         const val RESUME_THRESHOLD_MS = 5_000L
+
+    /** 字幕缓存上限与有效期（cache/subs）。 */
+    private const val SUBTITLE_CACHE_MAX_BYTES = 50L * 1024 * 1024
+    private const val SUBTITLE_CACHE_TTL_MS = 30L * 24 * 3600 * 1000
         const val POSITION_MIN_VALID_MS = 3_000L
         const val POSITION_NEAR_END_MS = 30_000L
 

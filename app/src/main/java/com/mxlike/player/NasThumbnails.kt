@@ -32,7 +32,7 @@ import kotlinx.coroutines.selects.select
  * 只额外读一到两个目录（本层没有视频时才往自然序第一个子目录里看一层），
  * 不会在 NAS 上递归乱逛。
  *
- * 缓存分三层：内存 LruCache → 磁盘 JPEG（100MB LRU，90 天 TTL）→ 现场生成。
+ * 缓存分三层：内存 LruCache → 磁盘 JPEG（200MB 上限，90 天 TTL）→ 现场生成。
  * 视频失败项写 `.none` 标记，7 天内不再重试；空文件夹只在本进程内记住，
  * 因为用户随时可能往里放片。
  */
