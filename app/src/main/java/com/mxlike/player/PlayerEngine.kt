@@ -261,8 +261,16 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
 
     private var playerSource: String? = null
 
-    /** 本次媒体是 WMV/ASF 系列吗：这类容器要晚一点挂外挂字幕才有效。 */
+    /** 本次媒体是 WMV/ASF 系列吗：这类容器开播后 4 秒要再挂一次外挂字幕才真正生效。 */
     private var currentIsWmvLike = false
+
+    /**
+     * 第几次 start()（每次换片/重建都会 +1）。
+     *
+     * 延迟回调（字幕补选、WMV 二次挂载、后台准备字幕等）在调度时记下这个序号，
+     * 执行时发现已经切到别的片子就放弃——否则上一部片的回调会落到新片上。
+     */
+    private var startSeq = 0
 
     /** 与 playerSource 配对的 URI（content:// 的进度 key 要用它的显示名+大小）。 */
     private var playerOpenUri: Uri? = null
@@ -475,14 +483,17 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         tracksVersion++
         when (type) {
             MediaPlayer.Event.Playing -> {
+                val seq = startSeq
                 // 播放真正开始了才挂外挂字幕：之前 addSlave 会被 libVLC 忽略。
-                // 再延后 1.8 秒——WMV/ASF 在 Playing 的 0 秒挂上去的轨道是"半成品"：
-                // 轨道列表里有、也能被选中，但解码器不出画面（手动晚点选就正常）。
+                // 这里立即挂一次；WMV/ASF 在 Playing 的 0 秒挂上去的轨道可能是"半成品"，
+                // attachPrepared 会在 4 秒后再挂一次（单纯把首次挂载推迟到 4 秒也不行）。
                 runCatching { applyPendingSubtitles() }
                 // 排障开关打开时，抓一次 logcat 里的 libVLC 日志（音频输出模块/解码器选择）
                 if (settings.vlcVerbose.value && !logcatCaptured) {
                     logcatCaptured = true
-                    mainHandler.postDelayed({ runCatching { Diagnostics.captureLogcat("vlc") } }, 3_000)
+                    mainHandler.postDelayed({
+                        if (!released && seq == startSeq) runCatching { Diagnostics.captureLogcat("vlc") }
+                    }, 3_000)
                 }
                 Diagnostics.log(
                     "Event",
@@ -492,7 +503,9 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
                 applyVolumeBoost()
                 armAbTicker()
                 applyResumeIfNeeded()
-                mainHandler.postDelayed({ applyTrackPreferences() }, 600)
+                mainHandler.postDelayed({
+                    if (!released && seq == startSeq) applyTrackPreferences()
+                }, 600)
                 armHeartbeat()
                 // 告诉前台服务：开始刷新通知进度
                 runCatching { Playback.onPlayStateChanged?.invoke(true) }
@@ -511,6 +524,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
                 handleEndReached()
             }
             MediaPlayer.Event.EncounteredError -> {
+                val seq = startSeq
                 Diagnostics.log(
                     "Event",
                     "EncounteredError source=" + maskCredential(currentSource ?: "-") +
@@ -530,7 +544,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
                     notice = "SMB 认证方式回退为兼容模式，正在重试"
                     Diagnostics.log("Smb", "认证兜底：凭据改回 URL 重试")
                     mainHandler.postDelayed({
-                        if (released) return@postDelayed
+                        if (released || seq != startSeq) return@postDelayed
                         start(srcNow, null)
                     }, 300)
                     return
@@ -543,7 +557,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
                     val source = currentSource
                     notice = "画面解码失败，已改用软件解码重试"
                     mainHandler.postDelayed({
-                        if (released) return@postDelayed
+                        if (released || seq != startSeq) return@postDelayed
                         if (uri != null) openUri(uri, emptyList())
                         else source?.let { start(it, null) }
                     }, 500)
@@ -851,10 +865,11 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         val pos = currentPosition()
         if (pos < 2_000L) return
         if (foregroundRebuildScheduled) return
+        val seq = startSeq
         foregroundRebuildScheduled = true
         val task = Runnable {
             foregroundRebuildScheduled = false
-            if (released) return@Runnable
+            if (released || seq != startSeq) return@Runnable
             val s = currentSource ?: return@Runnable
             if (!s.startsWith("smb://", ignoreCase = true)) return@Runnable
             val now = SystemClock.elapsedRealtime()
@@ -953,10 +968,11 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         forceSoftDecode = target
         Diagnostics.log("Decode", "用户切换软解 -> forceSoft=" + forceSoftDecode)
         notice = if (forceSoftDecode) "正在改用软件解码…" else "正在恢复自动解码…"
+        val seq = startSeq
         val uri = lastOpenUri
         val source = currentSource
         mainHandler.postDelayed({
-            if (released) return@postDelayed
+            if (released || seq != startSeq) return@postDelayed
             if (uri != null) openUri(uri, emptyList())
             else source?.let { start(it, null) }
         }, 200)
@@ -1165,6 +1181,9 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
 
     private fun start(source: String, uri: Uri?, maskResume: Boolean = false) {
         if (released) return
+        startSeq++
+        val seq = startSeq
+        hideResumeMask("切换媒体")
         val tCall = SystemClock.elapsedRealtime()
         ensurePlayerConfig()
         savePosition()
@@ -1242,6 +1261,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         seekTimerPosted = false
         mainHandler.removeCallbacks(seekCoalescerTask)
         clearAbLoop()
+        mainHandler.removeCallbacks(heartbeat)
         externalAudioNames.clear()
         externalSubtitleNames.clear()
         resumeApplied = pendingResume <= RESUME_THRESHOLD_MS
@@ -1277,7 +1297,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         applyVolumeBoost()
         playWhenViewReady()
         mainHandler.postDelayed({
-            if (!released) logTrackSnapshot("打开媒体 2.5s 后")
+            if (!released && seq == startSeq) logTrackSnapshot("打开媒体 2.5s 后")
         }, 2500)
     }
 
@@ -1286,6 +1306,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
      * 画面还没就绪时先挂起播放，attachViews 完成后再补播；最多等 600ms，避免布局异常时卡死。
      */
     private fun playWhenViewReady() {
+        val seq = startSeq
         val layout = videoLayout
         Diagnostics.log(
             "Play",
@@ -1304,10 +1325,10 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         pendingPlayAfterAttach = true
         Diagnostics.log("Play", "画面未就绪，挂起播放，等 attach")
         maybeAttachViews()
-        if (layout != null) layout.post { deliverPendingPlay() }
-        mainHandler.postDelayed({ deliverPendingPlay() }, 120)
-        mainHandler.postDelayed({ deliverPendingPlay() }, 400)
-        mainHandler.postDelayed({ deliverPendingPlay(force = true) }, 1500)
+        if (layout != null) layout.post { if (!released && seq == startSeq) deliverPendingPlay() }
+        mainHandler.postDelayed({ if (!released && seq == startSeq) deliverPendingPlay() }, 120)
+        mainHandler.postDelayed({ if (!released && seq == startSeq) deliverPendingPlay() }, 400)
+        mainHandler.postDelayed({ if (!released && seq == startSeq) deliverPendingPlay(force = true) }, 1500)
     }
 
     /**
@@ -1315,8 +1336,9 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
      * 说明硬件解码器初始化成功却出不了画面，自动切软解重试一次。
      */
     private fun armVoutWatchdog() {
+        val seq = startSeq
         mainHandler.postDelayed({
-            if (released) return@postDelayed
+            if (released || seq != startSeq) return@postDelayed
             if (voutSeen || !recovery.canAutoSoftRetry(settings.hdrCompat.value, forceSoftDecode)) return@postDelayed
             val hasVideo = runCatching { mediaPlayer.videoTracks?.isNotEmpty() == true }.getOrDefault(false)
             if (!hasVideo || !mediaPlayer.isPlaying) return@postDelayed
@@ -1327,7 +1349,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             val uri = lastOpenUri
             val source = currentSource
             mainHandler.postDelayed({
-                if (released) return@postDelayed
+                if (released || seq != startSeq) return@postDelayed
                 if (uri != null) openUri(uri, emptyList()) else source?.let { start(it, null) }
             }, 300)
         }, 5000)
@@ -1557,6 +1579,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
      * 其余丢到后台线程处理，完了再回主线程挂载。
      */
     private fun applyPendingSubtitles() {
+        val seq = startSeq
         val subtitles = pendingSubtitles
         val audios = pendingAudios
         pendingSubtitles = emptyList()
@@ -1572,7 +1595,12 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
                 runCatching { subtitlePathFor(path) }.getOrNull()
             }
             mainHandler.post {
-                if (!released) attachPrepared(subtitles, audios, resolved)
+                if (released) return@post
+                if (seq != startSeq) {
+                    Diagnostics.log("Sub", "丢弃上一部片的字幕准备结果（已切到别的片子）")
+                    return@post
+                }
+                attachPrepared(subtitles, audios, resolved)
             }
         }, "subtitle-prep").start()
     }
@@ -1589,6 +1617,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         resolved: List<String>,
     ) {
         if (released) return
+        val seq = startSeq
         if (audios.isNotEmpty()) {
             audios.forEach { path ->
                 runCatching {
@@ -1623,6 +1652,10 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         if (currentIsWmvLike) {
             mainHandler.postDelayed({
                 if (released) return@postDelayed
+                if (seq != startSeq) {
+                    Diagnostics.log("Sub", "WMV 二次挂载跳过：已切到别的片子")
+                    return@postDelayed
+                }
                 resolved.forEach { path ->
                     val ok = runCatching {
                         mediaPlayer.addSlave(IMedia.Slave.Type.Subtitle, Uri.parse(path), true)
@@ -1641,10 +1674,11 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
      * 但 libVLC 不会真的切到它（`spuTrack` 仍是 -1）——表现就是"字幕识别到了却不显示"，
      * 手动在菜单里再选一次就正常（那时播放器已经跑了几秒）。
      *
-     * 这里在 800ms / 2s 各查一次：只要新轨道在、且当前没有选中的字幕轨，就显式 setSpuTrack。
-     * 若用户事先选过字幕轨（desiredSubtitleTrack != null），不抢用户的选择。
+     * 这里在 0.8 / 2.5 / 5 / 9 秒各查一次：只要新轨道在就显式 setSpuTrack。
+     * 若用户事先明确关掉了字幕（desiredSubtitleTrack 为 -1），不抢用户的选择。
      */
     private fun ensureExternalSpuSelected(before: Set<Int>) {
+        val seq = startSeq
         // 只有"上次明确关掉了字幕"才不干预（记住的轨道 id = -1）。
         // 注意不能因为 desiredSubtitleTrack 非空就跳过：那多半是上次手动选的外挂轨，
         // 而 applyTrackPreferences 在 600ms 跑的时候外挂轨还没挂上，匹配必然落空。
@@ -1653,7 +1687,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         // 解码器就绪前设置等于没设。这里多次重试，每次都把目标轨重新 set 一遍。
         for (delayMs in longArrayOf(800L, 2_500L, 5_000L, 9_000L)) {
             mainHandler.postDelayed({
-                if (released || desiredSubtitleTrack?.first == -1) return@postDelayed
+                if (released || seq != startSeq || desiredSubtitleTrack?.first == -1) return@postDelayed
                 runCatching {
                     val tracks = mediaPlayer.spuTracks ?: return@runCatching
                     // spuTracks 里含 id = -1 的 "Disable" 项，不能当成外挂轨
@@ -1706,16 +1740,23 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             return
         }
         clearPosition()
+        val seq = startSeq
         val mode = settings.loopMode.value
         when {
             mode == LoopMode.SINGLE ->
-                mainHandler.postDelayed({ if (!released) restartFromBeginning() }, 200)
+                mainHandler.postDelayed({
+                    if (!released && seq == startSeq) restartFromBeginning()
+                }, 200)
 
             hasNext ->
-                mainHandler.postDelayed({ if (!released) playNext() }, 300)
+                mainHandler.postDelayed({
+                    if (!released && seq == startSeq) playNext()
+                }, 300)
 
             mode == LoopMode.LIST && playlist.isNotEmpty() ->
-                mainHandler.postDelayed({ if (!released) playPlaylistIndex(0) }, 300)
+                mainHandler.postDelayed({
+                    if (!released && seq == startSeq) playPlaylistIndex(0)
+                }, 300)
 
             else -> Unit
         }
@@ -1734,9 +1775,11 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
     private var resumeMaskTask: Runnable? = null
 
     private fun showResumeMask() {
+        val seq = startSeq
         resumeMaskTask?.let { mainHandler.removeCallbacks(it) }
         resumeMask = true
         val task = Runnable {
+            if (released || seq != startSeq) return@Runnable
             resumeMask = false
             resumeApplied = true
             pendingResume = 0L
@@ -1760,6 +1803,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
 
     private fun applyResumeIfNeeded() {
         if (resumeApplied) return
+        val seq = startSeq
         val resume = pendingResume
         if (startAtMs > 0) {
             // 已经用 :start-time 直接打开了；某些容器会忽略该选项，这里做一次校正。
@@ -1773,7 +1817,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
             var seekSent = false
             val poll = object : Runnable {
                 override fun run() {
-                    if (released || resumeApplied) return
+                    if (released || seq != startSeq || resumeApplied) return
                     val now = rawPosition()
                     val landed = now > 0 && kotlin.math.abs(now - target) <= 2_000L
                     if (landed) {
@@ -1800,7 +1844,7 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
         var attempts = 0
         val task = object : Runnable {
             override fun run() {
-                if (released || resumeApplied) return
+                if (released || seq != startSeq || resumeApplied) return
                 // 用 duration()（取见过的最大值）：SMB 上 length 会先报小再变大，
                 // 直接用 mediaPlayer.length 可能永远满足不了 length > resume，续播就落空。
                 val length = duration()
@@ -2141,10 +2185,13 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
     /** 打开视频后按语言偏好选一次轨道；用户之后手动切的不受影响。 */
     private fun applyTrackPreferences(attempt: Int = 0) {
         if (released || trackPreferenceApplied) return
+        val seq = startSeq
         val audioReady = audioTracksDetailed().isNotEmpty()
         if (!audioReady && attempt < 4) {
             // 轨道表可能比 Playing 事件晚一点才就绪，最多再等 2.8 秒
-            mainHandler.postDelayed({ applyTrackPreferences(attempt + 1) }, 700)
+            mainHandler.postDelayed({
+                if (!released && seq == startSeq) applyTrackPreferences(attempt + 1)
+            }, 700)
             return
         }
         trackPreferenceApplied = true
@@ -2226,8 +2273,9 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
 
     /** 加了外挂轨道后 AS 是异步出现的，延迟一点比对 id 差值来打"外挂"标记。 */
     private fun scheduleExternalMark(isAudio: Boolean, before: Set<Int>, names: List<String>) {
+        val seq = startSeq
         mainHandler.postDelayed({
-            if (released) return@postDelayed
+            if (released || seq != startSeq) return@postDelayed
             val after = (if (isAudio) mediaPlayer.audioTracks else mediaPlayer.spuTracks)
                 ?.map { it.id }?.toSet() ?: return@postDelayed
             val newIds = (after - before).sorted()
@@ -2245,10 +2293,18 @@ class PlayerEngine(context: Context, private val settings: AppSettings) {
      */
     fun addExternalSubtitle(uri: Uri): Boolean {
         if (released) return false
+        val seq = startSeq
         val raw = uri.toString()
         Thread({
             val realPath = runCatching { subtitlePathFor(raw) }.getOrNull()
-            mainHandler.post { if (!released) attachSingleSubtitle(raw, uri, realPath) }
+            mainHandler.post {
+                if (released) return@post
+                if (seq != startSeq) {
+                    Diagnostics.log("Sub", "丢弃上一部片的手动字幕（已切到别的片子）")
+                    return@post
+                }
+                attachSingleSubtitle(raw, uri, realPath)
+            }
         }, "subtitle-prep").start()
         return true
     }
