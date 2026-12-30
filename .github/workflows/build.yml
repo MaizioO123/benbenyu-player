@@ -53,8 +53,13 @@ jobs:
         with:
           # 两个 flavor 分别输出在 arm64/debug 与 x86/debug 下
           name: app-debug
-          path: app/build/outputs/apk/**/*.apk
+          path: app/build/outputs/apk/**/debug/*.apk
           if-no-files-found: error
+
+      # R8 / 资源收缩只在 release 变体生效，debug 构建验证不到；这里只做快速健全性检查。
+      # CI 没有 keystore：产出的 release APK 是 unsigned，仅用于验证编译/R8/收缩，不上传。
+      - name: Build release APK (R8 / shrink check, unsigned)
+        run: ./gradlew :app:assembleArm64Release --stacktrace --no-daemon
 
   # lint 单独一个 job：lint.abortOnError 已经在 build.gradle.kts 里开着，
   # 接进 CI 就等于每次 push 都过一遍静态检查。
